@@ -516,7 +516,7 @@ if (typeof module !== "undefined") module.exports = FerryEngine;
     });
     S.loading = true; render();
     (function next(i) {
-      if (i >= plan.length) { S.loading = false; S.log.push({ who: S.user, what: "loaded " + plan.length + " batches" }); toast("Loaded. Reconciliation is below."); return render(); }
+      if (i >= plan.length) { S.loading = false; S.log.push({ who: S.user, what: "loaded " + plan.length + " batches" }); if (!S.quiet) toast("Loaded. Reconciliation is below."); return render(); }
       var p = plan[i], b = { n: S.batches.length + 1, obj: p.obj, ids: p.chunk.map(function (x) { return x.id; }), retries: [], rolled_back: false, running: true };
       S.batches.push(b); render();
       setTimeout(function () {
@@ -665,7 +665,7 @@ if (typeof module !== "undefined") module.exports = FerryEngine;
   }
   if (qs.as && D.people[qs.as]) S.user = qs.as;
   render();
-  if (qs.prep === "loaded") { S.ack = true; load(); }
+  if (qs.prep === "loaded") { S.ack = true; S.quiet = true; load(); }
 })();
 </script>
 </body>
