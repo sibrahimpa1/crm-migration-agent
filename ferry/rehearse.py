@@ -13,7 +13,7 @@ def convert(obj, rec, m):
     for r in m["fields"][obj]:
         f, t, tf = r["from"], r["to"], r.get("transform", "none")
         raw = rec.get(f, "")
-        if raw in ("", None):
+        if raw in ("", None) or t not in tgt:   # an unknown target is already blocked by the mapping check
             continue
         v = raw
         if tf == "money":

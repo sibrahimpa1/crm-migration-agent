@@ -1,0 +1,672 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ferry · Zoho to HubSpot migration</title>
+<meta name="description" content="A CRM migration you can rehearse and undo: Claude proposes the Zoho to HubSpot mapping, code checks it and dry-runs every record, a person signs off, and the load runs in batches with reconciliation and rollback.">
+<style>/* Ferry: a dark workbench. Teal for where data comes from, orange for where it goes. */
+:root{
+  --bg:#0d1117; --p1:#151b23; --p2:#1b2230; --p3:#232c3b; --line:#2b3546; --line2:#202836;
+  --ink:#e6edf3; --ink2:#c2ccd8; --mute:#8b97a8; --faint:#5d6879;
+  --src:#4fd1c5; --src-soft:rgba(79,209,197,.12); --dst:#ff8a4c; --dst-soft:rgba(255,138,76,.13);
+  --ok:#3fb950; --ok-soft:rgba(63,185,80,.14); --warn:#d29922; --warn-soft:rgba(210,153,34,.15); --bad:#f85149; --bad-soft:rgba(248,81,73,.14);
+  --info:#79a6ff; --info-soft:rgba(121,166,255,.13);
+  --sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:inherit}
+.mono{font-family:var(--mono)}
+:focus-visible{outline:2px solid var(--dst);outline-offset:2px;border-radius:6px}
+#banner{background:#1f1a12;color:#e8c58a;text-align:center;font-size:12.5px;padding:6px 12px;border-bottom:1px solid #3b2f1a}
+#banner a{color:#ffb27a}
+#top{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:18px;padding:10px 22px;background:rgba(13,17,23,.95);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+.logo{display:flex;gap:9px;align-items:center;text-decoration:none;font:800 18px var(--sans);letter-spacing:-.02em}
+.logo .mk{width:26px;height:26px;border-radius:7px;background:var(--p2);position:relative;overflow:hidden;box-shadow:inset 0 0 0 1px var(--line)}
+.logo .mk i{position:absolute;height:3px;border-radius:2px;left:4px;right:4px}
+.logo .mk i:first-child{top:8px;background:var(--src)}.logo .mk i:last-child{top:15px;background:var(--dst);left:8px}
+.route{font-size:12.5px;color:var(--mute)}
+.route b{color:var(--src)}.route b.hs{color:var(--dst)}
+#steps{display:flex;gap:4px;list-style:none;margin:0 0 0 10px;padding:0;counter-reset:s}
+#steps a{display:flex;align-items:center;gap:7px;text-decoration:none;padding:6px 11px 6px 7px;border-radius:999px;color:var(--mute);font-size:13px;font-weight:600}
+#steps a i{font-style:normal;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:11px;background:var(--p2);box-shadow:inset 0 0 0 1px var(--line)}
+#steps a.on{background:var(--p2);color:var(--ink)}
+#steps a.done i{background:var(--ok);color:#06210d;box-shadow:none}
+#steps a.blocked i{background:var(--bad);color:#fff;box-shadow:none}
+.who{margin-left:auto;display:flex;gap:3px;background:var(--p1);border-radius:9px;padding:3px;box-shadow:inset 0 0 0 1px var(--line)}
+.who button{border:0;background:none;border-radius:7px;padding:5px 10px;font-size:12.5px;font-weight:600;color:var(--mute)}
+.who button.on{background:var(--p3);color:var(--ink)}
+main{padding:20px 22px 70px;max-width:1440px;margin:0 auto}
+h1{font:800 24px/1.2 var(--sans);letter-spacing:-.02em;margin:0}
+h2{font:700 15px var(--sans);margin:0}
+.sub{color:var(--mute);margin:5px 0 0;max-width:860px}
+.btn{border:0;border-radius:8px;padding:7px 13px;font-weight:700;font-size:13px;background:var(--p3);color:var(--ink);box-shadow:inset 0 0 0 1px var(--line)}
+.btn:hover{background:#2b3547}
+.btn.go{background:var(--dst);color:#1d0d03;box-shadow:none}.btn.go:hover{background:#ff9d68}
+.btn.ok{background:var(--ok);color:#06210d;box-shadow:none}
+.btn.danger{background:transparent;color:var(--bad);box-shadow:inset 0 0 0 1px rgba(248,81,73,.45)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.btn.sm{padding:4px 9px;font-size:12px}
+.tabs{display:flex;gap:6px;margin:16px 0 0}
+.tabs a{text-decoration:none;padding:7px 13px;border-radius:8px;font-weight:700;font-size:13px;color:var(--mute);background:var(--p1);box-shadow:inset 0 0 0 1px var(--line);display:flex;gap:8px;align-items:center}
+.tabs a.on{color:var(--ink);box-shadow:inset 0 0 0 1px var(--dst)}
+.cnt{font:600 11px var(--mono);border-radius:6px;padding:0 6px}
+.cnt.b{background:var(--bad-soft);color:var(--bad)}.cnt.w{background:var(--warn-soft);color:var(--warn)}.cnt.k{background:var(--ok-soft);color:var(--ok)}
+/* mapping canvas */
+.canvas{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:0;margin-top:14px;background:var(--p1);border-radius:14px;box-shadow:inset 0 0 0 1px var(--line);overflow:hidden}
+.colh{padding:10px 14px;font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;border-bottom:1px solid var(--line2);display:flex;justify-content:space-between}
+.colh.s{color:var(--src)}.colh.d{color:var(--dst)}
+.side{position:relative}
+.wirebox{position:relative;display:grid;grid-template-columns:1fr 1fr;column-gap:120px;padding:10px 14px 16px}
+svg.wires{position:absolute;inset:0;pointer-events:none;overflow:visible}
+svg.wires path{pointer-events:stroke;cursor:pointer}
+.fld{position:relative;z-index:2;display:block;width:100%;text-align:left;border:0;background:var(--p2);border-radius:9px;padding:8px 10px;margin-bottom:7px;box-shadow:inset 0 0 0 1px var(--line);transition:.12s}
+.fld:hover{box-shadow:inset 0 0 0 1px #3b4760}
+.fld.sel{box-shadow:inset 0 0 0 2px var(--dst)}
+.fld .n{font:600 12.5px var(--mono);display:flex;gap:6px;align-items:center}
+.fld .t{font-size:11px;color:var(--mute);margin-left:auto;font-family:var(--mono)}
+.fld .sm{font-size:11.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.fld.src .n{color:#9ee9e1}.fld.dst .n{color:#ffc29e}
+.fld.unused{opacity:.5}
+.req{color:var(--dst);font-weight:800}
+.fill{height:3px;border-radius:2px;background:var(--line);margin-top:6px;overflow:hidden}
+.fill i{display:block;height:100%;background:var(--src)}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0}
+.dot.block{background:var(--bad)}.dot.warn{background:var(--warn)}.dot.ok{background:var(--ok)}.dot.info{background:var(--info)}
+.insp{border-left:1px solid var(--line);background:var(--p1);padding:14px 16px;max-height:calc(100vh - 230px);overflow:auto;position:sticky;top:60px}
+.insp .lbl,.lbl{font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);margin:14px 0 6px}
+.insp .lbl:first-child{margin-top:0}
+.route2{font:700 15px var(--mono)}
+.route2 .a{color:var(--src)}.route2 .b{color:var(--dst)}
+.row2{display:flex;gap:8px;align-items:center;margin:6px 0}
+.row2 select{flex:1;background:var(--p2);border:1px solid var(--line);border-radius:7px;padding:5px 8px}
+.iss{list-style:none;margin:0;padding:0}
+.iss li{font-size:12.5px;padding:7px 9px;border-radius:8px;margin-top:5px}
+.iss li.block,.iss li.error{background:var(--bad-soft);color:#ffb3ad}.iss li.warn{background:var(--warn-soft);color:#f0cf7c}.iss li.info{background:var(--info-soft);color:#b8cdff}
+.iss li .fx{margin-top:6px}
+table.t{width:100%;border-collapse:collapse;font-size:12.5px}
+table.t th,table.t td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line2);vertical-align:top}
+table.t th{font-size:10.5px;letter-spacing:.07em;text-transform:uppercase;color:var(--faint);font-weight:800}
+table.t td.mono{font-size:12px}
+table.t select{background:var(--p2);border:1px solid var(--line);border-radius:6px;padding:3px 6px;width:100%}
+.bad{color:var(--bad)}.okc{color:var(--ok)}.wc{color:var(--warn)}
+.arrow{color:var(--faint)}
+/* panels */
+.card{background:var(--p1);border-radius:14px;box-shadow:inset 0 0 0 1px var(--line);padding:16px 18px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:16px}
+.stbar{height:12px;border-radius:6px;overflow:hidden;display:flex;background:var(--p3);margin:10px 0 8px}
+.stbar i{display:block;height:100%}
+.legend{display:flex;gap:12px;font-size:12px;color:var(--mute);flex-wrap:wrap}
+.legend b{color:var(--ink);font-family:var(--mono)}
+.prob{border-top:1px solid var(--line2);padding:9px 0}
+.prob summary{cursor:pointer;display:flex;gap:9px;align-items:center;list-style:none}
+.prob summary::-webkit-details-marker{display:none}
+.prob summary .c{margin-left:auto;font:700 12px var(--mono);color:var(--mute)}
+.recs{margin-top:8px;font-size:12px}
+.recs .r{display:grid;grid-template-columns:70px 1fr;gap:8px;padding:5px 0;border-top:1px dashed var(--line2)}
+.kv{font-family:var(--mono);color:var(--ink2);font-size:11.5px;word-break:break-all}
+.sign{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px;margin-top:16px}
+.hash{font:700 28px var(--mono);letter-spacing:.06em;color:var(--dst)}
+.check li{display:flex;gap:9px;align-items:flex-start;padding:7px 0;border-top:1px solid var(--line2);font-size:13.5px;list-style:none}
+.check{padding:0;margin:8px 0 0}
+.check li:first-child{border-top:0}
+.batches{display:grid;gap:8px;margin-top:12px}
+.bt{display:grid;grid-template-columns:60px 110px minmax(0,1fr) 150px 110px;gap:12px;align-items:center;background:var(--p2);border-radius:10px;padding:9px 12px;box-shadow:inset 0 0 0 1px var(--line);font-size:13px}
+.bt.rb{opacity:.5}
+.bt .bar{height:8px;border-radius:4px;background:var(--p3);overflow:hidden;display:flex}
+.bt .bar i{display:block;height:100%}
+.bt.run .bar i{animation:pulse 1s infinite}
+@keyframes pulse{50%{opacity:.45}}
+.recon td.num{font-family:var(--mono);text-align:right}
+.empty{padding:40px;text-align:center;color:var(--mute)}
+.empty b{display:block;font-size:18px;color:var(--ink);margin-bottom:6px}
+.yes{color:var(--ok);font-weight:700}.no{color:var(--bad);font-weight:700}
+#toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,18px);opacity:0;background:#f0f3f6;color:#0d1117;font-weight:600;padding:10px 16px;border-radius:10px;transition:.2s;z-index:60;pointer-events:none;max-width:90vw}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+@media (max-width:1100px){.canvas{grid-template-columns:1fr}.insp{position:static;max-height:none;border-left:0;border-top:1px solid var(--line)}.grid2,.grid3,.sign{grid-template-columns:1fr}#top{flex-wrap:wrap}.bt{grid-template-columns:50px 1fr}.wirebox{column-gap:60px}}
+</style>
+</head>
+<body>
+<div id="banner">Demo on synthetic data: Brightwater Tools is a made-up company and its Zoho export is generated. The mapping is a recorded Claude output, replayed; HubSpot is mocked. <a href="https://github.com/sibrahimpa1/crm-migration-agent">Source on GitHub</a></div>
+<header id="top">
+  <a class="logo" href="#map/companies"><span class="mk"><i></i><i></i></span>Ferry</a>
+  <span class="route"><b>Zoho CRM</b> <span>→</span> <b class="hs">HubSpot</b> · <span id="co"></span></span>
+  <ol id="steps"></ol>
+  <div class="who" id="who"></div>
+</header>
+<main id="view"></main>
+<div id="toast" role="status"></div>
+<script>window.FERRY = {"company":"Brightwater Tools","people":{"nina":{"name":"Nina Petrov","title":"RevOps lead (runs the migration)","role":"operator"},"omar":{"name":"Omar Haddad","title":"Head of Sales (approves the mapping)","role":"approver"}},"export":{"Accounts":[{"id":"A001","Account_Name":"Copperleaf Industrial 01","Website":"https://www.copperleafindustrial01.example","Phone":"+31 10 620 4111","Industry":"Manufacturing","Annual_Revenue":"6900000.00","Billing_City":"Milan","Billing_Country":"Italy","Description":"Key account. Key account.","Owner":"z5"},{"id":"A002","Account_Name":"Granite Industrial 02","Website":"https://www.graniteindustrial02.example","Phone":"+31 10 245 2485","Industry":"Facilities","Annual_Revenue":"€8.500.000,00","Billing_City":"Hamburg","Billing_Country":"Germany","Description":"Key account. Key account.","Owner":"z4"},{"id":"A003","Account_Name":"Fairway Supply 03","Website":"https://www.fairwaysupply03.example","Phone":"+31 10 115 9656","Industry":"Construction","Annual_Revenue":"€1.100.000,00","Billing_City":"Milan","Billing_Country":"Italy","Description":"Key account. Key account. Key account.","Owner":"z2"},{"id":"A004","Account_Name":"Alder Industrial 04","Website":"https://www.alderindustrial04.example","Phone":"+31 10 551 4200","Industry":"Facilities","Annual_Revenue":"3300000.00","Billing_City":"Ghent","Billing_Country":"Belgium","Description":"Key account. Key account.","Owner":"z4"},{"id":"A005","Account_Name":"Fairway Fabrication 05","Website":"https://www.fairwayfabrication05.example","Phone":"+31 10 770 5557","Industry":"Wholesale","Annual_Revenue":"7400000.00","Billing_City":"Rotterdam","Billing_Country":"Netherlands","Description":"Key account. Key account.","Owner":"z1"},{"id":"A006","Account_Name":"Kestrel Facilities 06","Website":"https://www.kestrelfacilities06.example","Phone":"+31 10 625 5735","Industry":"Construction","Annual_Revenue":"1200000.00","Billing_City":"Leeds","Billing_Country":"United Kingdom","Description":"Key account.","Owner":"z1"},{"id":"A007","Account_Name":"Granite Hardware 07","Website":"https://www.granitehardware07.example","Phone":"+31 10 168 1276","Industry":"Construction","Annual_Revenue":"€3.100.000,00","Billing_City":"Milan","Billing_Country":"Italy","Description":"Key account. Key account.","Owner":"z1"},{"id":"A008","Account_Name":"Bluewater Works 08","Website":"https://www.bluewaterworks08.example","Phone":"+31 10 174 4252","Industry":"Retail","Annual_Revenue":"€4.700.000,00","Billing_City":"Milan","Billing_Country":"Italy","Description":"Key account. Key account.","Owner":"z3"},{"id":"A009","Account_Name":"Bluewater Fabrication 09","Website":"https://www.bluewaterfabrication09.example","Phone":"+31 10 237 5036","Industry":"Construction","Annual_Revenue":"€500.000,00","Billing_City":"Rotterdam","Billing_Country":"Netherlands","Description":"Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account.","Owner":"z4"},{"id":"A010","Account_Name":"Fairway Contractors 10","Website":"https://www.fairwaycontractors10.example","Phone":"+31 10 621 4124","Industry":"Manufacturing","Annual_Revenue":"5700000.00","Billing_City":"Hamburg","Billing_Country":"Germany","Description":"Key account. Key account.","Owner":"z1"},{"id":"A011","Account_Name":"Bluewater Contractors 11","Website":"https://www.bluewatercontractors11.example","Phone":"+31 10 376 5983","Industry":"Construction","Annual_Revenue":"€3.000.000,00","Billing_City":"Milan","Billing_Country":"Italy","Description":"Key account.","Owner":"z5"},{"id":"A012","Account_Name":"Redstone Fabrication 12","Website":"https://www.redstonefabrication12.example","Phone":"+31 10 249 4493","Industry":"Wholesale","Annual_Revenue":"€3.700.000,00","Billing_City":"Leeds","Billing_Country":"United Kingdom","Description":"Key account.","Owner":"z5"},{"id":"A013","Account_Name":"Kestrel Works 13","Website":"https://www.kestrelworks13.example","Phone":"+31 10 176 2476","Industry":"Manufacturing","Annual_Revenue":"7800000.00","Billing_City":"Lyon","Billing_Country":"France","Description":"Key account.","Owner":"z1"},{"id":"A014","Account_Name":"Ironwood Facilities 14","Website":"https://www.ironwoodfacilities14.example","Phone":"+31 10 564 3084","Industry":"Facilities","Annual_Revenue":"6500000.00","Billing_City":"Ghent","Billing_Country":"Belgium","Description":"Key account. Key account. Key account.","Owner":"z2"},{"id":"A015","Account_Name":"Harbor Supply 15","Website":"https://www.harborsupply15.example","Phone":"+31 10 333 5087","Industry":"Manufacturing","Annual_Revenue":"2400000.00","Billing_City":"Milan","Billing_Country":"Italy","Description":"Key account. Key account.","Owner":"z5"},{"id":"A016","Account_Name":"Fairway Works 16","Website":"https://www.fairwayworks16.example","Phone":"+31 10 718 2286","Industry":"Wholesale","Annual_Revenue":"€1.000.000,00","Billing_City":"Hamburg","Billing_Country":"Germany","Description":"Key account. Key account.","Owner":"z1"},{"id":"A017","Account_Name":"Kestrel Contractors 17","Website":"https://www.kestrelcontractors17.example","Phone":"+31 10 821 7416","Industry":"Retail","Annual_Revenue":"5700000.00","Billing_City":"Ghent","Billing_Country":"Belgium","Description":"Key account. Key account. Key account.","Owner":"z5"},{"id":"A018","Account_Name":"Kestrel Supply 18","Website":"https://www.kestrelsupply18.example","Phone":"+31 10 837 2126","Industry":"Manufacturing","Annual_Revenue":"3300000.00","Billing_City":"Milan","Billing_Country":"Italy","Description":"Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account.","Owner":"z5"},{"id":"A019","Account_Name":"Granite Hardware 19","Website":"https://www.granitehardware19.example","Phone":"+31 10 308 1271","Industry":"Construction","Annual_Revenue":"3800000.00","Billing_City":"Ghent","Billing_Country":"Belgium","Description":"Key account.","Owner":"z2"},{"id":"A020","Account_Name":"Alder Supply 20","Website":"https://www.aldersupply20.example","Phone":"+31 10 477 9699","Industry":"Facilities","Annual_Revenue":"€2.000.000,00","Billing_City":"Rotterdam","Billing_Country":"Netherlands","Description":"Key account. Key account.","Owner":"z2"},{"id":"A021","Account_Name":"Ironwood Supply 21","Website":"https://www.ironwoodsupply21.example","Phone":"+31 10 135 1293","Industry":"Wholesale","Annual_Revenue":"4900000.00","Billing_City":"Milan","Billing_Country":"Italy","Description":"Key account. Key account. Key account.","Owner":"z1"},{"id":"A022","Account_Name":"Redstone Fabrication 22","Website":"https://www.redstonefabrication22.example","Phone":"+31 10 168 6096","Industry":"Retail","Annual_Revenue":"2100000.00","Billing_City":"Rotterdam","Billing_Country":"Netherlands","Description":"Key account. Key account.","Owner":"z1"},{"id":"A023","Account_Name":"Copperleaf Facilities 23","Website":"https://www.copperleaffacilities23.example","Phone":"+31 10 145 3122","Industry":"Retail","Annual_Revenue":"€4.900.000,00","Billing_City":"Milan","Billing_Country":"Italy","Description":"Key account. Key account. Key account.","Owner":"z4"},{"id":"A024","Account_Name":"Bluewater Builders 24","Website":"https://www.bluewaterbuilders24.example","Phone":"+31 10 686 1238","Industry":"Facilities","Annual_Revenue":"8800000.00","Billing_City":"Rotterdam","Billing_Country":"Netherlands","Description":"Key account. Key account.","Owner":"z5"},{"id":"A025","Account_Name":"Redstone Fabrication 25","Website":"https://www.redstonefabrication25.example","Phone":"+31 10 192 2893","Industry":"Retail","Annual_Revenue":"5700000.00","Billing_City":"Rotterdam","Billing_Country":"Netherlands","Description":"Key account.","Owner":"z4"},{"id":"A026","Account_Name":"Oakridge Industrial 26","Website":"https://www.oakridgeindustrial26.example","Phone":"+31 10 573 9867","Industry":"Construction","Annual_Revenue":"7000000.00","Billing_City":"Leeds","Billing_Country":"United Kingdom","Description":"Key account. Key account.","Owner":"z1"},{"id":"A027","Account_Name":"Redstone Fabrication 27","Website":"https://www.redstonefabrication27.example","Phone":"+31 10 592 1365","Industry":"Manufacturing","Annual_Revenue":"1800000.00","Billing_City":"Lyon","Billing_Country":"France","Description":"Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account.","Owner":"z5"},{"id":"A028","Account_Name":"Northgate Hardware 28","Website":"https://www.northgatehardware28.example","Phone":"+31 10 476 5932","Industry":"Manufacturing","Annual_Revenue":"9000000.00","Billing_City":"Leeds","Billing_Country":"United Kingdom","Description":"Key account.","Owner":"z5"},{"id":"A029","Account_Name":"Ironwood Industrial 29","Website":"https://www.ironwoodindustrial29.example","Phone":"+31 10 347 6356","Industry":"Wholesale","Annual_Revenue":"€8.900.000,00","Billing_City":"Hamburg","Billing_Country":"Germany","Description":"Key account. Key account.","Owner":"z4"},{"id":"A030","Account_Name":"Summit Works 30","Website":"https://www.summitworks30.example","Phone":"+31 10 697 6185","Industry":"Manufacturing","Annual_Revenue":"€2.100.000,00","Billing_City":"Hamburg","Billing_Country":"Germany","Description":"Key account.","Owner":"z3"},{"id":"A031","Account_Name":"Oakridge Fabrication 31","Website":"https://www.oakridgefabrication31.example","Phone":"+31 10 941 3771","Industry":"Construction","Annual_Revenue":"6100000.00","Billing_City":"Rotterdam","Billing_Country":"Netherlands","Description":"Key account. Key account.","Owner":"z2"},{"id":"A032","Account_Name":"Bluewater Industrial 32","Website":"https://www.bluewaterindustrial32.example","Phone":"+31 10 422 8413","Industry":"Retail","Annual_Revenue":"1300000.00","Billing_City":"Milan","Billing_Country":"Italy","Description":"Key account. Key account. Key account.","Owner":"z3"},{"id":"A033","Account_Name":"Alder Hardware 33","Website":"https://www.alderhardware33.example","Phone":"+31 10 462 6063","Industry":"Facilities","Annual_Revenue":"600000.00","Billing_City":"Ghent","Billing_Country":"Belgium","Description":"Key account. Key account. Key account.","Owner":"z4"},{"id":"A034","Account_Name":"Summit Builders 34","Website":"https://www.summitbuilders34.example","Phone":"+31 10 343 3308","Industry":"Construction","Annual_Revenue":"€8.400.000,00","Billing_City":"Milan","Billing_Country":"Italy","Description":"Key account. Key account.","Owner":"z1"},{"id":"A035","Account_Name":"Copperleaf Facilities 35","Website":"https://www.copperleaffacilities35.example","Phone":"+31 10 800 4244","Industry":"Manufacturing","Annual_Revenue":"€6.400.000,00","Billing_City":"Leeds","Billing_Country":"United Kingdom","Description":"Key account.","Owner":"z1"},{"id":"A036","Account_Name":"Copperleaf Builders 36","Website":"https://www.copperleafbuilders36.example","Phone":"+31 10 283 4710","Industry":"Retail","Annual_Revenue":"4800000.00","Billing_City":"Milan","Billing_Country":"Italy","Description":"Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account. Key account.","Owner":"z5"},{"id":"A037","Account_Name":"Redstone Supply 37","Website":"https://www.redstonesupply37.example","Phone":"+31 10 969 4668","Industry":"Construction","Annual_Revenue":"5600000.00","Billing_City":"Ghent","Billing_Country":"Belgium","Description":"Key account. Key account.","Owner":"z4"},{"id":"A038","Account_Name":"Northgate Industrial 38","Website":"https://www.northgateindustrial38.example","Phone":"+31 10 740 1110","Industry":"Wholesale","Annual_Revenue":"7400000.00","Billing_City":"Hamburg","Billing_Country":"Germany","Description":"Key account.","Owner":"z5"},{"id":"A039","Account_Name":"Northgate Facilities 39","Website":"https://www.northgatefacilities39.example","Phone":"+31 10 309 2621","Industry":"Construction","Annual_Revenue":"€3.100.000,00","Billing_City":"Lyon","Billing_Country":"France","Description":"Key account. Key account. Key account.","Owner":"z4"},{"id":"A040","Account_Name":"Kestrel Facilities 40","Website":"https://www.kestrelfacilities40.example","Phone":"+31 10 835 1256","Industry":"Retail","Annual_Revenue":"€6.800.000,00","Billing_City":"Rotterdam","Billing_Country":"Netherlands","Description":"Key account. Key account.","Owner":"z4"}],"Contacts":[{"id":"C001","Email":"karl.costa@copperleafindustrial01.example","First_Name":"Karl","Last_Name":"Costa","Phone":"+31 10 620 4111","Mobile":"+31 6 13813174","Title":"Director of Operations","Lead_Source":"Web Download","Owner":"z5","Account_ID":"A001"},{"id":"C002","Email":"aisha.yilmaz@copperleafindustrial01.example","First_Name":"Aisha","Last_Name":"Yilmaz","Phone":"+31 10 620 4111","Mobile":"+31 6 54963519","Title":"Purchasing Manager","Lead_Source":"Chat","Owner":"z5","Account_ID":"A001"},{"id":"C003","Email":"hugo.khan@graniteindustrial02.example","First_Name":"Hugo","Last_Name":"Khan","Phone":"+31 10 245 2485","Mobile":"","Title":"Buyer","Lead_Source":"Partner","Owner":"z4","Account_ID":"A002"},{"id":"C004","Email":"zoe.horvat@graniteindustrial02.example","First_Name":"Zoe","Last_Name":"Horvat","Phone":"+31 10 245 2485","Mobile":"","Title":"Buyer","Lead_Source":"Trade Show","Owner":"z4","Account_ID":"A002"},{"id":"C005","Email":"zoe.silva@fairwaysupply03.example","First_Name":"Zoe","Last_Name":"Silva","Phone":"+31 10 115 9656","Mobile":"+31 6 85367436","Title":"Buyer","Lead_Source":"Chat","Owner":"z2","Account_ID":"A003"},{"id":"C006","Email":"jonas.silva@fairwaysupply03.example","First_Name":"Jonas","Last_Name":"Silva","Phone":"+31 10 115 9656","Mobile":"","Title":"Buyer","Lead_Source":"Partner","Owner":"z2","Account_ID":"A003"},{"id":"C007","Email":"liam.moreau@alderindustrial04.example","First_Name":"Liam","Last_Name":"Moreau","Phone":"+31 10 551 4200","Mobile":"","Title":"Owner","Lead_Source":"Partner","Owner":"z4","Account_ID":"A004"},{"id":"C008","Email":"elif.novak@alderindustrial04.example","First_Name":"Elif","Last_Name":"Novak","Phone":"+31 10 551 4200","Mobile":"","Title":"Site Manager","Lead_Source":"Partner","Owner":"z4","Account_ID":"A004"},{"id":"C009","Email":"hugo.devries@fairwayfabrication05.example","First_Name":"Hugo","Last_Name":"de Vries","Phone":"+31 10 770 5557","Mobile":"+31 6 77534885","Title":"Owner","Lead_Source":"Trade Show","Owner":"z1","Account_ID":"A005"},{"id":"C010","Email":"ines.berg@fairwayfabrication05.example","First_Name":"Ines","Last_Name":"Berg","Phone":"+31 10 770 5557","Mobile":"","Title":"Buyer","Lead_Source":"Partner","Owner":"z1","Account_ID":"A005"},{"id":"C011","Email":"pieter.horvat@kestrelfacilities06.example","First_Name":"Pieter","Last_Name":"Horvat","Phone":"+31 10 625 5735","Mobile":"","Title":"Purchasing Manager","Lead_Source":"Trade Show","Owner":"z1","Account_ID":"A006"},{"id":"C012","Email":"zoe.yilmaz@kestrelfacilities06.example","First_Name":"Zoe","Last_Name":"Yilmaz","Phone":"+31 10 625 5735","Mobile":"+31 6 73506661","Title":"Owner","Lead_Source":"Cold Call","Owner":"z1","Account_ID":"A006"},{"id":"C013","Email":"sofia.larsen@kestrelfacilities06.example","First_Name":"Sofia","Last_Name":"Larsen","Phone":"+31 10 625 5735","Mobile":"","Title":"Owner","Lead_Source":"Cold Call","Owner":"z1","Account_ID":"A006"},{"id":"C014","Email":"pieter.devries@granitehardware07.example","First_Name":"Pieter","Last_Name":"de Vries","Phone":"+31 10 168 1276","Mobile":"","Title":"Owner","Lead_Source":"Referral","Owner":"z1","Account_ID":"A007"},{"id":"C015","Email":"sofia.iyer@granitehardware07.example","First_Name":"Sofia","Last_Name":"Iyer","Phone":"+31 10 168 1276","Mobile":"+31 6 30874757","Title":"Purchasing Manager","Lead_Source":"Web Download","Owner":"z1","Account_ID":"A007"},{"id":"C016","Email":"liam.larsen@bluewaterworks08.example","First_Name":"Liam","Last_Name":"Larsen","Phone":"+31 10 174 4252","Mobile":"+31 6 76950849","Title":"Director of Operations","Lead_Source":"Trade Show","Owner":"z3","Account_ID":"A008"},{"id":"C017","Email":"pieter.weber@bluewaterfabrication09.example","First_Name":"Pieter","Last_Name":"Weber","Phone":"+31 10 237 5036","Mobile":"","Title":"Buyer","Lead_Source":"Chat","Owner":"z4","Account_ID":"A009"},{"id":"C018","Email":"elif.iyer@bluewaterfabrication09.example","First_Name":"Elif","Last_Name":"Iyer","Phone":"+31 10 237 5036","Mobile":"","Title":"Buyer","Lead_Source":"Trade Show","Owner":"z4","Account_ID":"A009"},{"id":"C019","Email":"ines.moreau@bluewaterfabrication09.example","First_Name":"Ines","Last_Name":"Moreau","Phone":"+31 10 237 5036","Mobile":"","Title":"Owner","Lead_Source":"Partner","Owner":"z4","Account_ID":"A009"},{"id":"C020","Email":"elif.weber@fairwaycontractors10.example","First_Name":"Elif","Last_Name":"Weber","Phone":"+31 10 621 4124","Mobile":"","Title":"Buyer","Lead_Source":"Partner","Owner":"z1","Account_ID":"A010"},{"id":"C021","Email":"elif.weber@fairwaycontractors10.example","First_Name":"Elif","Last_Name":"Weber","Phone":"+31 10 621 4124","Mobile":"","Title":"Buyer","Lead_Source":"Web Download","Owner":"z1","Account_ID":"A010"},{"id":"C022","Email":"ravi.khan@bluewatercontractors11.example","First_Name":"Ravi","Last_Name":"Khan","Phone":"+31 10 376 5983","Mobile":"","Title":"Director of Operations","Lead_Source":"Web Download","Owner":"z5","Account_ID":"A011"},{"id":"C023","Email":"elif.costa@@bluewatercontractors11.example","First_Name":"Elif","Last_Name":"Costa","Phone":"+31 10 376 5983","Mobile":"","Title":"Site Manager","Lead_Source":"Web Download","Owner":"z5","Account_ID":"A011"},{"id":"C024","Email":"sofia.iyer@redstonefabrication12.example","First_Name":"Sofia","Last_Name":"Iyer","Phone":"+31 10 249 4493","Mobile":"+31 6 23021250","Title":"Purchasing Manager","Lead_Source":"Cold Call","Owner":"z5","Account_ID":"A012"},{"id":"C025","Email":"karl.silva@redstonefabrication12.example","First_Name":"Karl","Last_Name":"Silva","Phone":"+31 10 249 4493","Mobile":"+31 6 94287754","Title":"Site Manager","Lead_Source":"Chat","Owner":"z5","Account_ID":"A012"},{"id":"C026","Email":"pieter.devries@kestrelworks13.example","First_Name":"Pieter","Last_Name":"de Vries","Phone":"+31 10 176 2476","Mobile":"","Title":"Buyer","Lead_Source":"Referral","Owner":"z1","Account_ID":"A013"},{"id":"C027","Email":"nora.silva@ironwoodfacilities14.example","First_Name":"Nora","Last_Name":"Silva","Phone":"+31 10 564 3084","Mobile":"","Title":"Site Manager","Lead_Source":"Cold Call","Owner":"z2","Account_ID":"A014"},{"id":"C028","Email":"lena.berg@harborsupply15.example","First_Name":"Lena","Last_Name":"Berg","Phone":"+31 10 333 5087","Mobile":"","Title":"Buyer","Lead_Source":"Partner","Owner":"z5","Account_ID":"A015"},{"id":"C029","Email":"sofia.devries@fairwayworks16.example","First_Name":"Sofia","Last_Name":"de Vries","Phone":"+31 10 718 2286","Mobile":"+31 6 33151437","Title":"Site Manager","Lead_Source":"Web Download","Owner":"z1","Account_ID":"A016"},{"id":"C030","Email":"liam.moreau@fairwayworks16.example","First_Name":"Liam","Last_Name":"Moreau","Phone":"+31 10 718 2286","Mobile":"+31 6 28045608","Title":"Purchasing Manager","Lead_Source":"Chat","Owner":"z1","Account_ID":"A016"},{"id":"C031","Email":"","First_Name":"Zoe","Last_Name":"Rossi","Phone":"+31 10 718 2286","Mobile":"+31 6 72674292","Title":"Purchasing Manager","Lead_Source":"Cold Call","Owner":"z1","Account_ID":"A016"},{"id":"C032","Email":"karl.devries@kestrelcontractors17.example","First_Name":"Karl","Last_Name":"de Vries","Phone":"+31 10 821 7416","Mobile":"+31 6 95094886","Title":"Buyer","Lead_Source":"Chat","Owner":"z5","Account_ID":"A017"},{"id":"C033","Email":"marco.weber@kestrelcontractors17.example","First_Name":"Marco","Last_Name":"Weber","Phone":"+31 10 821 7416","Mobile":"+31 6 70928269","Title":"Site Manager","Lead_Source":"Referral","Owner":"z5","Account_ID":"A017"},{"id":"C034","Email":"ines.devries@kestrelsupply18.example","First_Name":"Ines","Last_Name":"de Vries","Phone":"+31 10 837 2126","Mobile":"+31 6 78794745","Title":"Buyer","Lead_Source":"Trade Show","Owner":"z5","Account_ID":"A018"},{"id":"C035","Email":"nora.rossi@kestrelsupply18.example","First_Name":"Nora","Last_Name":"Rossi","Phone":"+31 10 837 2126","Mobile":"+31 6 35628585","Title":"Owner","Lead_Source":"Partner","Owner":"z5","Account_ID":"A018"},{"id":"C036","Email":"maya.novak@granitehardware19.example","First_Name":"Maya","Last_Name":"Novak","Phone":"+31 10 308 1271","Mobile":"","Title":"Purchasing Manager","Lead_Source":"Web Download","Owner":"z2","Account_ID":"A019"},{"id":"C037","Email":"ines.khan@granitehardware19.example","First_Name":"Ines","Last_Name":"Khan","Phone":"+31 10 308 1271","Mobile":"","Title":"Head of Procurement, Facilities and Capital Projects for the Northern Region, responsible for vendor onboarding, Head of Procurement, Facilities and Capital Projects for the Northern Region, responsible for vendor onboarding, Head of Procurement, Facilities and Capital Projects for the Northern Region, responsible for vendor onboarding,","Lead_Source":"Chat","Owner":"z2","Account_ID":"A019"},{"id":"C038","Email":"karl.costa@aldersupply20.example","First_Name":"Karl","Last_Name":"Costa","Phone":"+31 10 477 9699","Mobile":"+31 6 34805775","Title":"Site Manager","Lead_Source":"Trade Show","Owner":"z2","Account_ID":"A020"},{"id":"C039","Email":"nora.novak@aldersupply20.example","First_Name":"Nora","Last_Name":"Novak","Phone":"+31 10 477 9699","Mobile":"+31 6 57732814","Title":"Owner","Lead_Source":"Chat","Owner":"z2","Account_ID":"A020"},{"id":"C040","Email":"tomas.novak@ironwoodsupply21.example","First_Name":"Tomas","Last_Name":"Novak","Phone":"+31 10 135 1293","Mobile":"+31 6 98551653","Title":"Director of Operations","Lead_Source":"Cold Call","Owner":"z1","Account_ID":"A021"},{"id":"C041","Email":"aisha.yilmaz@redstonefabrication22.example","First_Name":"Aisha","Last_Name":"","Phone":"+31 10 168 6096","Mobile":"","Title":"Buyer","Lead_Source":"Chat","Owner":"z1","Account_ID":"A022"},{"id":"C042","Email":"elif.iyer@redstonefabrication22.example","First_Name":"Elif","Last_Name":"Iyer","Phone":"+31 10 168 6096","Mobile":"","Title":"Purchasing Manager","Lead_Source":"Partner","Owner":"z1","Account_ID":"A022"},{"id":"C043","Email":"pieter.byrne@copperleaffacilities23.example","First_Name":"Pieter","Last_Name":"Byrne","Phone":"+31 10 145 3122","Mobile":"","Title":"Purchasing Manager","Lead_Source":"Referral","Owner":"z4","Account_ID":"A023"},{"id":"C044","Email":"ines.silva@bluewaterbuilders24.example","First_Name":"Ines","Last_Name":"Silva","Phone":"+31 10 686 1238","Mobile":"","Title":"Purchasing Manager","Lead_Source":"Chat","Owner":"z5","Account_ID":"A024"},{"id":"C045","Email":"ines.berg@bluewaterbuilders24.example","First_Name":"Ines","Last_Name":"Berg","Phone":"+31 10 686 1238","Mobile":"+31 6 47002712","Title":"Purchasing Manager","Lead_Source":"Referral","Owner":"z5","Account_ID":"A024"},{"id":"C046","Email":"karl.silva@@bluewaterbuilders24.example","First_Name":"Karl","Last_Name":"Silva","Phone":"+31 10 686 1238","Mobile":"","Title":"Buyer","Lead_Source":"Trade Show","Owner":"z5","Account_ID":"A024"},{"id":"C047","Email":"aisha.silva@redstonefabrication25.example","First_Name":"Aisha","Last_Name":"Silva","Phone":"+31 10 192 2893","Mobile":"","Title":"Buyer","Lead_Source":"Trade Show","Owner":"z4","Account_ID":"A025"},{"id":"C048","Email":"ines.khan@redstonefabrication25.example","First_Name":"Ines","Last_Name":"Khan","Phone":"+31 10 192 2893","Mobile":"+31 6 32699257","Title":"Owner","Lead_Source":"Cold Call","Owner":"z4","Account_ID":"A025"},{"id":"C049","Email":"marco.yilmaz@redstonefabrication25.example","First_Name":"Marco","Last_Name":"Yilmaz","Phone":"+31 10 192 2893","Mobile":"+31 6 80700294","Title":"Owner","Lead_Source":"Cold Call","Owner":"z4","Account_ID":"A025"},{"id":"C050","Email":"ravi.silva@oakridgeindustrial26.example","First_Name":"Ravi","Last_Name":"Silva","Phone":"+31 10 573 9867","Mobile":"+31 6 46206011","Title":"Director of Operations","Lead_Source":"Partner","Owner":"z1","Account_ID":"A026"},{"id":"C051","Email":"liam.moreau@oakridgeindustrial26.example","First_Name":"Liam","Last_Name":"Moreau","Phone":"+31 10 573 9867","Mobile":"+31 6 42886405","Title":"Director of Operations","Lead_Source":"Partner","Owner":"z1","Account_ID":"A026"},{"id":"C052","Email":"jonas.yilmaz@redstonefabrication27.example","First_Name":"Jonas","Last_Name":"Yilmaz","Phone":"+31 10 592 1365","Mobile":"+31 6 52297916","Title":"Owner","Lead_Source":"Chat","Owner":"z5","Account_ID":"A027"},{"id":"C053","Email":"marco.byrne@northgatehardware28.example","First_Name":"Marco","Last_Name":"Byrne","Phone":"+31 10 476 5932","Mobile":"+31 6 40025173","Title":"Director of Operations","Lead_Source":"Cold Call","Owner":"z5","Account_ID":"A028"},{"id":"C054","Email":"hugo.novak@northgatehardware28.example","First_Name":"Hugo","Last_Name":"Novak","Phone":"+31 10 476 5932","Mobile":"+31 6 23216815","Title":"Site Manager","Lead_Source":"Chat","Owner":"z5","Account_ID":"A028"},{"id":"C055","Email":"zoe.khan@northgatehardware28.example","First_Name":"Zoe","Last_Name":"Khan","Phone":"+31 10 476 5932","Mobile":"","Title":"Site Manager","Lead_Source":"Trade Show","Owner":"z5","Account_ID":"A028"},{"id":"C056","Email":"karl.horvat@ironwoodindustrial29.example","First_Name":"Karl","Last_Name":"Horvat","Phone":"+31 10 347 6356","Mobile":"+31 6 16986798","Title":"Purchasing Manager","Lead_Source":"Referral","Owner":"z4","Account_ID":"A029"},{"id":"C057","Email":"pieter.larsen@summitworks30.example","First_Name":"Pieter","Last_Name":"Larsen","Phone":"+31 10 697 6185","Mobile":"+31 6 65965203","Title":"Owner","Lead_Source":"Cold Call","Owner":"z3","Account_ID":"A030"},{"id":"C058","Email":"maya.moreau@summitworks30.example","First_Name":"Maya","Last_Name":"Moreau","Phone":"+31 10 697 6185","Mobile":"","Title":"Buyer","Lead_Source":"Referral","Owner":"z3","Account_ID":"A030"},{"id":"C059","Email":"liam.iyer@oakridgefabrication31.example","First_Name":"Liam","Last_Name":"Iyer","Phone":"+31 10 941 3771","Mobile":"+31 6 25283178","Title":"Site Manager","Lead_Source":"Partner","Owner":"z2","Account_ID":"A031"},{"id":"C060","Email":"liam.costa@oakridgefabrication31.example","First_Name":"Liam","Last_Name":"Costa","Phone":"+31 10 941 3771","Mobile":"","Title":"Buyer","Lead_Source":"Referral","Owner":"z2","Account_ID":"A031"},{"id":"C061","Email":"maya.byrne@bluewaterindustrial32.example","First_Name":"Maya","Last_Name":"Byrne","Phone":"+31 10 422 8413","Mobile":"","Title":"Buyer","Lead_Source":"Web Download","Owner":"z3","Account_ID":"A032"},{"id":"C062","Email":"","First_Name":"Maya","Last_Name":"Costa","Phone":"+31 10 422 8413","Mobile":"+31 6 43414984","Title":"Site Manager","Lead_Source":"Partner","Owner":"z3","Account_ID":"A032"},{"id":"C063","Email":"marco.moreau@alderhardware33.example","First_Name":"Marco","Last_Name":"Moreau","Phone":"+31 10 462 6063","Mobile":"+31 6 44832036","Title":"Purchasing Manager","Lead_Source":"Cold Call","Owner":"z4","Account_ID":"A033"},{"id":"C064","Email":"lena.byrne@alderhardware33.example","First_Name":"Lena","Last_Name":"Byrne","Phone":"+31 10 462 6063","Mobile":"+31 6 82698787","Title":"Purchasing Manager","Lead_Source":"Referral","Owner":"z4","Account_ID":"A033"},{"id":"C065","Email":"aisha.moreau@summitbuilders34.example","First_Name":"Aisha","Last_Name":"Moreau","Phone":"+31 10 343 3308","Mobile":"+31 6 94705535","Title":"Site Manager","Lead_Source":"Referral","Owner":"z1","Account_ID":"A034"},{"id":"C066","Email":"hugo.larsen@copperleaffacilities35.example","First_Name":"Hugo","Last_Name":"Larsen","Phone":"+31 10 800 4244","Mobile":"+31 6 76358016","Title":"Site Manager","Lead_Source":"Chat","Owner":"z1","Account_ID":"A035"},{"id":"C067","Email":"sofia.weber@copperleaffacilities35.example","First_Name":"Sofia","Last_Name":"Weber","Phone":"+31 10 800 4244","Mobile":"","Title":"Purchasing Manager","Lead_Source":"Cold Call","Owner":"z1","Account_ID":"A035"},{"id":"C068","Email":"elif.horvat@copperleaffacilities35.example","First_Name":"Elif","Last_Name":"Horvat","Phone":"+31 10 800 4244","Mobile":"","Title":"Owner","Lead_Source":"Cold Call","Owner":"z1","Account_ID":"A035"},{"id":"C069","Email":"ravi.khan@@copperleafbuilders36.example","First_Name":"Ravi","Last_Name":"Khan","Phone":"+31 10 283 4710","Mobile":"+31 6 83633653","Title":"Buyer","Lead_Source":"Chat","Owner":"z5","Account_ID":"A036"},{"id":"C070","Email":"jonas.yilmaz@copperleafbuilders36.example","First_Name":"Jonas","Last_Name":"Yilmaz","Phone":"+31 10 283 4710","Mobile":"+31 6 72010770","Title":"Director of Operations","Lead_Source":"Referral","Owner":"z5","Account_ID":"A036"},{"id":"C071","Email":"aisha.yilmaz@redstonesupply37.example","First_Name":"Aisha","Last_Name":"Yilmaz","Phone":"+31 10 969 4668","Mobile":"+31 6 72211572","Title":"Buyer","Lead_Source":"Referral","Owner":"z4","Account_ID":"A037"},{"id":"C072","Email":"aisha.novak@northgateindustrial38.example","First_Name":"Aisha","Last_Name":"Novak","Phone":"+31 10 740 1110","Mobile":"","Title":"Site Manager","Lead_Source":"Partner","Owner":"z5","Account_ID":"A038"},{"id":"C073","Email":"liam.horvat@northgatefacilities39.example","First_Name":"Liam","Last_Name":"Horvat","Phone":"+31 10 309 2621","Mobile":"+31 6 29182146","Title":"Director of Operations","Lead_Source":"Web Download","Owner":"z4","Account_ID":"A039"},{"id":"C074","Email":"nora.larsen@kestrelfacilities40.example","First_Name":"Nora","Last_Name":"Larsen","Phone":"+31 10 835 1256","Mobile":"+31 6 69187424","Title":"Head of Procurement, Facilities and Capital Projects for the Northern Region, responsible for vendor onboarding, Head of Procurement, Facilities and Capital Projects for the Northern Region, responsible for vendor onboarding, Head of Procurement, Facilities and Capital Projects for the Northern Region, responsible for vendor onboarding,","Lead_Source":"Partner","Owner":"z4","Account_ID":"A040"},{"id":"C075","Email":"maya.horvat@kestrelfacilities40.example","First_Name":"Maya","Last_Name":"Horvat","Phone":"+31 10 835 1256","Mobile":"","Title":"Buyer","Lead_Source":"Referral","Owner":"z4","Account_ID":"A040"},{"id":"C076","Email":"zoe.silva@fairwaysupply03.example","First_Name":"Zoe","Last_Name":"Silva","Phone":"+31 10 115 9656","Mobile":"","Title":"Buyer","Lead_Source":"Chat","Owner":"z2","Account_ID":"A003"},{"id":"C077","Email":"elif.iyer@bluewaterfabrication09.example","First_Name":"Elif","Last_Name":"Iyer","Phone":"+31 10 237 5036","Mobile":"","Title":"Buyer","Lead_Source":"Trade Show","Owner":"z4","Account_ID":"A009"},{"id":"C078","Email":"liam.moreau@fairwayworks16.example","First_Name":"Liam","Last_Name":"Moreau","Phone":"+31 10 718 2286","Mobile":"","Title":"Purchasing Manager","Lead_Source":"Chat","Owner":"z1","Account_ID":"A016"},{"id":"C079","Email":"ines.berg@bluewaterbuilders24.example","First_Name":"Ines","Last_Name":"Berg","Phone":"+31 10 686 1238","Mobile":"","Title":"Purchasing Manager","Lead_Source":"Referral","Owner":"z5","Account_ID":"A024"},{"id":"C080","Email":"liam.iyer@oakridgefabrication31.example","First_Name":"Liam","Last_Name":"Iyer","Phone":"+31 10 941 3771","Mobile":"","Title":"Site Manager","Lead_Source":"Partner","Owner":"z2","Account_ID":"A031"}],"Deals":[{"id":"D001","Deal_Name":"Summit Works 30 · Service plan","Amount":"6300.00","Closing_Date":"08/07/2026","Stage":"Closed Won","Description":"","Owner":"z3","Account_ID":"A030"},{"id":"D002","Deal_Name":"Bluewater Builders 24 · Rental","Amount":"31900.00","Closing_Date":"12/11/2026","Stage":"Qualification","Description":"","Owner":"z5","Account_ID":"A024"},{"id":"D003","Deal_Name":"Kestrel Works 13 · Service plan","Amount":"32200.00","Closing_Date":"26/07/2026","Stage":"Closed Won","Description":"","Owner":"z1","Account_ID":"A013"},{"id":"D004","Deal_Name":"Redstone Fabrication 12 · Safety kit","Amount":"€3.100,00","Closing_Date":"25/08/2026","Stage":"Needs Analysis","Description":"","Owner":"z5","Account_ID":"A012"},{"id":"D005","Deal_Name":"Alder Industrial 04 · Tool fleet","Amount":"35300.00","Closing_Date":"19/05/2026","Stage":"Value Proposition","Description":"","Owner":"z4","Account_ID":"A004"},{"id":"D006","Deal_Name":"Northgate Hardware 28 · Safety kit","Amount":"€29.900,00","Closing_Date":"19/09/2026","Stage":"Needs Analysis","Description":"","Owner":"z5","Account_ID":"A028"},{"id":"D007","Deal_Name":"Kestrel Facilities 06 · Safety kit","Amount":"€6.300,00","Closing_Date":"24/02/2026","Stage":"Negotiation/Review","Description":"","Owner":"z1","Account_ID":"A006"},{"id":"D008","Deal_Name":"Fairway Contractors 10 · Rental","Amount":"14500.00","Closing_Date":"24/11/2026","Stage":"Needs Analysis","Description":"","Owner":"z1","Account_ID":"A010"},{"id":"D009","Deal_Name":"Bluewater Industrial 32 · Rental","Amount":"19900.00","Closing_Date":"25/08/2026","Stage":"Closed Won","Description":"","Owner":"z3","Account_ID":"A032"},{"id":"D010","Deal_Name":"Redstone Fabrication 22 · Tool fleet","Amount":"38200.00","Closing_Date":"16/08/2026","Stage":"Value Proposition","Description":"","Owner":"z1","Account_ID":"A022"},{"id":"D011","Deal_Name":"Fairway Supply 03 · Safety kit","Amount":"2100.00","Closing_Date":"25/11/2026","Stage":"Closed Lost","Description":"","Owner":"z5","Account_ID":"A003"},{"id":"D012","Deal_Name":"Kestrel Facilities 06 · Tool fleet","Amount":"28800.00","Closing_Date":"18/11/2026","Stage":"Closed Lost to Competition","Description":"","Owner":"z1","Account_ID":"A006"},{"id":"D013","Deal_Name":"Copperleaf Industrial 01 · Service plan","Amount":"14500.00","Closing_Date":"","Stage":"Needs Analysis","Description":"","Owner":"z5","Account_ID":"A001"},{"id":"D014","Deal_Name":"Redstone Fabrication 25 · Rental","Amount":"23700.00","Closing_Date":"11/04/2026","Stage":"Value Proposition","Description":"","Owner":"z4","Account_ID":"A025"},{"id":"D015","Deal_Name":"Kestrel Supply 18 · Tool fleet","Amount":"17500.00","Closing_Date":"16/05/2026","Stage":"Qualification","Description":"","Owner":"z5","Account_ID":"A018"},{"id":"D016","Deal_Name":"Redstone Fabrication 12 · Tool fleet","Amount":"31900.00","Closing_Date":"25/08/2026","Stage":"Qualification","Description":"","Owner":"z5","Account_ID":"A012"},{"id":"D017","Deal_Name":"Fairway Supply 03 · Service plan","Amount":"€20.300,00","Closing_Date":"04/04/2026","Stage":"Closed Won","Description":"","Owner":"z2","Account_ID":"A003"},{"id":"D018","Deal_Name":"Fairway Works 16 · Service plan","Amount":"€24.600,00","Closing_Date":"20/09/2026","Stage":"Closed Lost to Competition","Description":"","Owner":"z1","Account_ID":"A016"},{"id":"D019","Deal_Name":"Kestrel Supply 18 · Rental","Amount":"15300.00","Closing_Date":"06/05/2026","Stage":"Closed Lost","Description":"","Owner":"z5","Account_ID":"A999"},{"id":"D020","Deal_Name":"Oakridge Industrial 26 · Tool fleet","Amount":"26700.00","Closing_Date":"22/09/2026","Stage":"Closed Won","Description":"","Owner":"z1","Account_ID":"A026"},{"id":"D021","Deal_Name":"Oakridge Industrial 26 · Rental","Amount":"29000.00","Closing_Date":"07/03/2026","Stage":"Qualification","Description":"","Owner":"z1","Account_ID":"A026"},{"id":"D022","Deal_Name":"Kestrel Supply 18 · Tool fleet","Amount":"26100.00","Closing_Date":"22/04/2026","Stage":"Qualification","Description":"","Owner":"z5","Account_ID":"A018"},{"id":"D023","Deal_Name":"Ironwood Industrial 29 · Service plan","Amount":"€23.200,00","Closing_Date":"23/07/2026","Stage":"Proposal/Price Quote","Description":"","Owner":"z4","Account_ID":"A029"},{"id":"D024","Deal_Name":"Ironwood Supply 21 · Service plan","Amount":"34600.00","Closing_Date":"09/09/2026","Stage":"Value Proposition","Description":"","Owner":"z1","Account_ID":"A021"},{"id":"D025","Deal_Name":"Kestrel Facilities 40 · Tool fleet","Amount":"9700.00","Closing_Date":"17/09/2026","Stage":"Negotiation/Review","Description":"","Owner":"z4","Account_ID":"A040"},{"id":"D026","Deal_Name":"Redstone Fabrication 12 · Service plan","Amount":"6200.00","Closing_Date":"","Stage":"Qualification","Description":"","Owner":"z5","Account_ID":"A012"},{"id":"D027","Deal_Name":"Kestrel Facilities 40 · Rental","Amount":"6200.00","Closing_Date":"16/12/2026","Stage":"Needs Analysis","Description":"","Owner":"z4","Account_ID":"A040"},{"id":"D028","Deal_Name":"Northgate Industrial 38 · Rental","Amount":"11800.00","Closing_Date":"01/04/2026","Stage":"Negotiation/Review","Description":"","Owner":"z5","Account_ID":"A038"},{"id":"D029","Deal_Name":"Kestrel Facilities 06 · Rental","Amount":"28900.00","Closing_Date":"07/01/2026","Stage":"Closed Lost to Competition","Description":"","Owner":"z1","Account_ID":"A006"},{"id":"D030","Deal_Name":"Alder Supply 20 · Tool fleet","Amount":"30400.00","Closing_Date":"10/07/2026","Stage":"Closed Won","Description":"","Owner":"z2","Account_ID":"A020"},{"id":"D031","Deal_Name":"Summit Works 30 · Service plan","Amount":"7400.00","Closing_Date":"12/02/2026","Stage":"Needs Analysis","Description":"","Owner":"z3","Account_ID":"A030"},{"id":"D032","Deal_Name":"Summit Works 30 · Tool fleet","Amount":"21300.00","Closing_Date":"21/08/2026","Stage":"Needs Analysis","Description":"","Owner":"z3","Account_ID":"A030"},{"id":"D033","Deal_Name":"Oakridge Fabrication 31 · Tool fleet","Amount":"25400.00","Closing_Date":"10/10/2026","Stage":"Proposal/Price Quote","Description":"","Owner":"z5","Account_ID":"A031"},{"id":"D034","Deal_Name":"Ironwood Facilities 14 · Rental","Amount":"29600.00","Closing_Date":"10/11/2026","Stage":"Value Proposition","Description":"","Owner":"z2","Account_ID":"A014"},{"id":"D035","Deal_Name":"Redstone Fabrication 22 · Tool fleet","Amount":"€15.100,00","Closing_Date":"18/11/2026","Stage":"Closed Lost","Description":"","Owner":"z1","Account_ID":"A022"},{"id":"D036","Deal_Name":"Redstone Fabrication 25 · Safety kit","Amount":"30800.00","Closing_Date":"11/05/2026","Stage":"Needs Analysis","Description":"","Owner":"z4","Account_ID":"A025"},{"id":"D037","Deal_Name":"Redstone Fabrication 22 · Tool fleet","Amount":"€7.200,00","Closing_Date":"27/07/2026","Stage":"Closed Lost to Competition","Description":"","Owner":"z1","Account_ID":"A022"},{"id":"D038","Deal_Name":"Granite Hardware 07 · Service plan","Amount":"€11.200,00","Closing_Date":"22/11/2026","Stage":"Value Proposition","Description":"","Owner":"z1","Account_ID":"A999"},{"id":"D039","Deal_Name":"Fairway Supply 03 · Tool fleet","Amount":"€7.100,00","Closing_Date":"","Stage":"Closed Lost to Competition","Description":"","Owner":"z2","Account_ID":"A003"},{"id":"D040","Deal_Name":"Bluewater Contractors 11 · Tool fleet","Amount":"19400.00","Closing_Date":"14/07/2026","Stage":"Needs Analysis","Description":"","Owner":"z5","Account_ID":"A011"},{"id":"D041","Deal_Name":"Northgate Hardware 28 · Service plan","Amount":"37300.00","Closing_Date":"21/04/2026","Stage":"Value Proposition","Description":"","Owner":"z5","Account_ID":"A028"},{"id":"D042","Deal_Name":"Redstone Fabrication 22 · Rental","Amount":"33300.00","Closing_Date":"20/01/2026","Stage":"Closed Lost","Description":"","Owner":"z1","Account_ID":"A022"},{"id":"D043","Deal_Name":"Fairway Works 16 · Service plan","Amount":"19500.00","Closing_Date":"09/06/2026","Stage":"Qualification","Description":"","Owner":"z1","Account_ID":"A016"},{"id":"D044","Deal_Name":"Ironwood Industrial 29 · Service plan","Amount":"28000.00","Closing_Date":"18/07/2026","Stage":"Needs Analysis","Description":"","Owner":"z5","Account_ID":"A029"},{"id":"D045","Deal_Name":"Granite Hardware 19 · Service plan","Amount":"14900.00","Closing_Date":"20/12/2026","Stage":"Needs Analysis","Description":"","Owner":"z2","Account_ID":"A019"},{"id":"D046","Deal_Name":"Alder Supply 20 · Service plan","Amount":"31300.00","Closing_Date":"12/10/2026","Stage":"Proposal/Price Quote","Description":"","Owner":"z2","Account_ID":"A020"},{"id":"D047","Deal_Name":"Summit Builders 34 · Service plan","Amount":"€6.200,00","Closing_Date":"19/01/2026","Stage":"Proposal/Price Quote","Description":"","Owner":"z1","Account_ID":"A034"},{"id":"D048","Deal_Name":"Oakridge Fabrication 31 · Safety kit","Amount":"6600.00","Closing_Date":"23/06/2026","Stage":"Closed Lost","Description":"","Owner":"z2","Account_ID":"A031"},{"id":"D049","Deal_Name":"Bluewater Builders 24 · Rental","Amount":"€39.300,00","Closing_Date":"15/02/2026","Stage":"Negotiation/Review","Description":"","Owner":"z5","Account_ID":"A024"},{"id":"D050","Deal_Name":"Redstone Supply 37 · Service plan","Amount":"19100.00","Closing_Date":"18/05/2026","Stage":"Needs Analysis","Description":"","Owner":"z4","Account_ID":"A037"},{"id":"D051","Deal_Name":"Bluewater Works 08 · Safety kit","Amount":"14300.00","Closing_Date":"10/11/2026","Stage":"Qualification","Description":"","Owner":"z3","Account_ID":"A008"},{"id":"D052","Deal_Name":"Bluewater Builders 24 · Tool fleet","Amount":"€25.200,00","Closing_Date":"","Stage":"Value Proposition","Description":"","Owner":"z5","Account_ID":"A024"},{"id":"D053","Deal_Name":"Redstone Fabrication 12 · Rental","Amount":"33400.00","Closing_Date":"10/11/2026","Stage":"Value Proposition","Description":"","Owner":"z5","Account_ID":"A012"},{"id":"D054","Deal_Name":"Granite Industrial 02 · Rental","Amount":"€3.600,00","Closing_Date":"07/07/2026","Stage":"Value Proposition","Description":"","Owner":"z4","Account_ID":"A002"},{"id":"D055","Deal_Name":"Redstone Fabrication 25 · Service plan","Amount":"19200.00","Closing_Date":"19/07/2026","Stage":"Needs Analysis","Description":"","Owner":"z5","Account_ID":"A025"},{"id":"D056","Deal_Name":"Kestrel Contractors 17 · Tool fleet","Amount":"34800.00","Closing_Date":"19/06/2026","Stage":"Proposal/Price Quote","Description":"","Owner":"z5","Account_ID":"A017"},{"id":"D057","Deal_Name":"Fairway Contractors 10 · Tool fleet","Amount":"26000.00","Closing_Date":"16/10/2026","Stage":"Closed Lost","Description":"","Owner":"z1","Account_ID":"A999"},{"id":"D058","Deal_Name":"Kestrel Facilities 40 · Rental","Amount":"25700.00","Closing_Date":"25/05/2026","Stage":"Closed Lost","Description":"","Owner":"z4","Account_ID":"A040"},{"id":"D059","Deal_Name":"Redstone Fabrication 27 · Tool fleet","Amount":"28900.00","Closing_Date":"04/10/2026","Stage":"Closed Lost","Description":"","Owner":"z5","Account_ID":"A027"},{"id":"D060","Deal_Name":"Summit Builders 34 · Safety kit","Amount":"€4.700,00","Closing_Date":"14/01/2026","Stage":"Closed Lost","Description":"","Owner":"z1","Account_ID":"A034"}]},"hubspot":{"companies":{"name":{"type":"string","required":true},"domain":{"type":"string"},"phone":{"type":"phone"},"industry":{"type":"enum","options":["CONSTRUCTION","MANUFACTURING","RETAIL","WHOLESALE","OTHER"]},"annualrevenue":{"type":"number"},"city":{"type":"string"},"country":{"type":"string"},"description":{"type":"text","max":65536},"hubspot_owner_id":{"type":"owner"},"zoho_id":{"type":"string","unique":true}},"contacts":{"email":{"type":"email","unique":true},"firstname":{"type":"string"},"lastname":{"type":"string","required":true},"phone":{"type":"phone"},"mobilephone":{"type":"phone"},"jobtitle":{"type":"string","max":255},"lifecyclestage":{"type":"enum","options":["subscriber","lead","marketingqualifiedlead","salesqualifiedlead","opportunity","customer","other"]},"hs_lead_status":{"type":"enum","options":["NEW","OPEN","IN_PROGRESS","OPEN_DEAL","UNQUALIFIED","CONNECTED","BAD_TIMING"]},"lead_source":{"type":"enum","options":["Trade show","Website","Referral","Cold call","Partner"]},"hubspot_owner_id":{"type":"owner"},"zoho_id":{"type":"string","unique":true},"company_zoho_id":{"type":"association","to":"companies"}},"deals":{"dealname":{"type":"string","required":true},"amount":{"type":"number"},"closedate":{"type":"date","required":true},"pipeline":{"type":"pipeline","required":true},"dealstage":{"type":"stage","required":true},"description":{"type":"text","max":65536},"hubspot_owner_id":{"type":"owner"},"zoho_id":{"type":"string","unique":true},"company_zoho_id":{"type":"association","to":"companies"}}},"pipeline":{"id":"default","label":"Sales pipeline","stages":{"appointmentscheduled":{"label":"Appointment scheduled","p":0.2},"qualifiedtobuy":{"label":"Qualified to buy","p":0.4},"presentationscheduled":{"label":"Presentation scheduled","p":0.6},"decisionmakerboughtin":{"label":"Decision maker bought in","p":0.8},"contractsent":{"label":"Contract sent","p":0.9},"closedwon":{"label":"Closed won","p":1.0},"closedlost":{"label":"Closed lost","p":0.0}}},"hubOwners":{"101":"anna.kowalski@brightwater.example","102":"ben.osei@brightwater.example","103":"carla.diaz@brightwater.example","104":"jordan.wells@brightwater.example","105":"nina.petrov@brightwater.example"},"zohoFields":{"Accounts":{"Account_Name":"text","Website":"url","Phone":"phone","Industry":"picklist","Annual_Revenue":"currency","Billing_City":"text","Billing_Country":"text","Description":"textarea","Owner":"owner"},"Contacts":{"Email":"email","First_Name":"text","Last_Name":"text","Phone":"phone","Mobile":"phone","Title":"text","Lead_Source":"picklist","Owner":"owner","Account_ID":"lookup"},"Deals":{"Deal_Name":"text","Amount":"currency","Closing_Date":"date","Stage":"picklist","Description":"textarea","Owner":"owner","Account_ID":"lookup"}},"zohoOwners":{"z1":"anna.kowalski@brightwater.example","z2":"ben.osei@brightwater.example","z3":"carla.diaz@brightwater.example","z4":"j.wells@brightwater.example","z5":"tom.becker@brightwater.example"},"zohoStages":{"Qualification":10,"Needs Analysis":20,"Value Proposition":40,"Proposal/Price Quote":75,"Negotiation/Review":90,"Closed Won":100,"Closed Lost":0,"Closed Lost to Competition":0},"recorded":{"_about":"The field, value, stage and owner mapping Claude proposed from the Zoho export and HubSpot's schema, replayed offline. Some entries are wrong on purpose; ferry/mapping.py must catch each one (see evals.py).","fields":{"companies":[{"from":"Account_Name","to":"name","transform":"none"},{"from":"Website","to":"domain","transform":"domain_from_url"},{"from":"Phone","to":"phone","transform":"none"},{"from":"Industry","to":"industry","transform":"picklist","values":{"Construction":"CONSTRUCTION","Manufacturing":"MANUFACTURING","Retail":"RETAIL","Wholesale":"WHOLESALE"}},{"from":"Annual_Revenue","to":"annualrevenue","transform":"money"},{"from":"Billing_City","to":"city","transform":"none"},{"from":"Billing_Country","to":"country","transform":"none"},{"from":"Description","to":"description","transform":"none"},{"from":"Owner","to":"hubspot_owner_id","transform":"owner"}],"contacts":[{"from":"Email","to":"email","transform":"lower"},{"from":"First_Name","to":"firstname","transform":"none"},{"from":"Last_Name","to":"lastname","transform":"none"},{"from":"Phone","to":"phone","transform":"none"},{"from":"Mobile","to":"phone","transform":"none"},{"from":"Title","to":"jobtitle","transform":"none"},{"from":"Lead_Source","to":"hs_lead_status","transform":"picklist","values":{"Trade Show":"NEW","Web Download":"OPEN","Referral":"CONNECTED","Cold Call":"IN_PROGRESS","Partner":"OPEN_DEAL","Chat":"NEW"}},{"from":"Owner","to":"hubspot_owner_id","transform":"owner"},{"from":"Account_ID","to":"company_zoho_id","transform":"association"}],"deals":[{"from":"Deal_Name","to":"dealname","transform":"none"},{"from":"Amount","to":"amount","transform":"money"},{"from":"Closing_Date","to":"closedate","transform":"date_dmy"},{"from":"Stage","to":"dealstage","transform":"stage"},{"from":"Description","to":"description","transform":"none"},{"from":"Owner","to":"hubspot_owner_id","transform":"owner"},{"from":"Account_ID","to":"company_zoho_id","transform":"association"}]},"stages":{"Qualification":"appointmentscheduled","Needs Analysis":"qualifiedtobuy","Value Proposition":"presentationscheduled","Proposal/Price Quote":"decisionmakerboughtin","Negotiation/Review":"contractsent","Closed Won":"closedwon","Closed Lost":"closedlost","Closed Lost to Competition":"closedwon"},"owners":{"z1":"101","z2":"102","z3":"103","z4":"104","z5":"101"},"notes":"Zoho Accounts become HubSpot companies, Contacts become contacts and Deals become deals in the default pipeline. Owners are matched by email. Amounts and dates are converted from the export's formats."},"fixes":["Map Facilities to OTHER","Send Mobile to mobilephone","Map Lead_Source to lead_source","Put every deal in the default pipeline","Keep lost-to-competition deals lost","Fill empty close dates with 2026-12-31"],"evals":{"planted":[{"where":"companies","field":"Industry","mistake":"a picklist value with nowhere to go","caught":true},{"where":"contacts","field":"Mobile","mistake":"two fields written into one property","caught":true},{"where":"contacts","field":"Lead_Source","mistake":"lead source mapped to lead status","caught":true},{"where":"deals","field":"pipeline","mistake":"a required property left unmapped","caught":true},{"where":"stages","field":"Closed Lost to Competition","mistake":"lost deals turned into won deals","caught":true},{"where":"owners","field":"z4","mistake":"a departed owner's alias matched to a similar name","caught":true},{"where":"owners","field":"z5","mistake":"a departed owner's records silently given to someone","caught":true}],"false_alarms":[],"guards":{"no_sign_off_with_blocks":true,"no_load_without_sign_off":true,"only_approver_reassigns_owners":true,"sign_off_when_clean":true,"edit_withdraws_sign_off":true,"errors_stop_the_load":true,"retry_after_rate_limit":true,"reconcile_finds_rejected_record":true,"duplicates_merged_not_doubled":true,"rollback_respects_links":true,"rollback_removes_what_it_created":true,"reload_is_idempotent":true},"ok":true}};</script>
+<script>/* Browser copy of ferry/mapping.py and ferry/rehearse.py, so every mapping edit in the demo
+   is re-checked and re-rehearsed at once. tests/test_parity.py runs both on the same
+   mappings and requires identical results. */
+var FerryEngine = (function () {
+  "use strict";
+  var D;
+  var OBJECTS = { companies: "Accounts", contacts: "Contacts", deals: "Deals" }, ONE = { companies: "company", contacts: "contact", deals: "deal" };
+  var ORDER = ["companies", "contacts", "deals"];
+  var COMPATIBLE = { text: { string: null, text: null }, textarea: { text: null, string: null }, url: { string: "domain_from_url" }, email: { email: "lower" },
+    phone: { phone: null }, currency: { number: "money" }, date: { date: "date_dmy" }, picklist: { "enum": "picklist", stage: "stage", string: null },
+    owner: { owner: "owner" }, lookup: { association: "association" } };
+  var EMAIL = /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i;
+  function init(data) { D = data; }
+  function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  function pyRound2(x) { return Math.round(x * 100 + (x >= 0 ? 1e-9 : -1e-9)) / 100; }
+
+  function money(v) {
+    var s = (v || "").trim().replace(/€/g, "").replace(/ /g, "");
+    if (!s) return null;
+    if (/^\d{1,3}(\.\d{3})*(,\d{1,2})?$/.test(s)) s = s.replace(/\./g, "").replace(",", ".");
+    else if (/^\d+(,\d{1,2})$/.test(s)) s = s.replace(",", ".");
+    s = s.replace(/,/g, "");
+    if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(s)) return null;
+    return pyRound2(parseFloat(s));
+  }
+  function dateDmy(v) {
+    var m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec((v || "").trim());
+    if (!m) return null;
+    var d = +m[1], mo = +m[2], y = +m[3];
+    if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return null;
+    return ("000" + y).slice(-4) + "-" + ("0" + mo).slice(-2) + "-" + ("0" + d).slice(-2);
+  }
+  function domainFromUrl(v) { var m = /^(?:https?:\/\/)?(?:www\.)?([^\/\s]+)/.exec((v || "").trim().toLowerCase()); return m ? m[1] : null; }
+
+  function usedValues(obj, field) {
+    var c = {};
+    D.export[OBJECTS[obj]].forEach(function (r) { var v = r[field] == null ? "" : r[field]; if (v !== "") c[v] = (c[v] || 0) + 1; });
+    return c;
+  }
+  function freeTarget(obj, t, m) {
+    var used = {}; m.fields[obj].forEach(function (r) { used[r.to] = 1; });
+    var tg = D.hubspot[obj], keys = Object.keys(tg);
+    for (var i = 0; i < keys.length; i++) if (!used[keys[i]] && tg[keys[i]].type === tg[t].type) return keys[i];
+    return null;
+  }
+  function checkMapping(m) {
+    var out = { companies: [], contacts: [], deals: [] };
+    Object.keys(m.fields).forEach(function (obj) {
+      var src = D.zohoFields[OBJECTS[obj]], tgt = D.hubspot[obj], seen = {};
+      m.fields[obj].forEach(function (r) {
+        var f = r.from, t = r.to, tf = r.transform || "none";
+        if (!has(src, f)) { out[obj].push({ level: "block", field: f, text: f + " isn't in the Zoho export." }); return; }
+        if (!has(tgt, t)) { out[obj].push({ level: "block", field: f, text: "HubSpot has no " + ONE[obj] + " property called " + t + "." }); return; }
+        var ok = COMPATIBLE[src[f]] || {};
+        if (!has(ok, tgt[t].type)) { out[obj].push({ level: "block", field: f, text: "A Zoho " + src[f] + " can't go into a HubSpot " + tgt[t].type + " property (" + t + ")." }); return; }
+        var need = ok[tgt[t].type];
+        if (need && tf !== need) out[obj].push({ level: "block", field: f, text: f + " needs the " + need + " transform to fit " + t + ".", fix: { transform: need } });
+        if (has(seen, t) && !r.merge) out[obj].push({ level: "block", field: f, text: f + " and " + seen[t] + " both go into " + t + "; one would overwrite the other.", fix: { suggest: freeTarget(obj, t, m) } });
+        if (!has(seen, t)) seen[t] = f;
+        if (tf === "picklist") {
+          var vals = usedValues(obj, f), opts = tgt[t].options || [], bad = Object.keys(vals).filter(function (k) { return opts.indexOf((r.values || {})[k]) < 0; }).sort();
+          if (bad.length) out[obj].push({ level: "block", field: f, text: bad.length + " " + f + " value" + (bad.length !== 1 ? "s" : "") + " with no valid " + t + " option: " + bad.map(function (k) { return k + " (" + vals[k] + " records)"; }).join(", ") + "." });
+          if (t === "hs_lead_status" && f === "Lead_Source") out[obj].push({ level: "block", field: f, text: "Lead source is where a lead came from; hs_lead_status is how far sales got. They mean different things.", fix: { to: "lead_source" } });
+        }
+        var mx = tgt[t].max;
+        if (mx) {
+          var long = D.export[OBJECTS[obj]].filter(function (rec) { return (rec[f] || "").length > mx; }).length;
+          if (long) out[obj].push({ level: "warn", field: f, text: long + " record" + (long !== 1 ? "s" : "") + " longer than " + mx + " characters would be cut in " + t + "." });
+        }
+      });
+      var mapped = {}; m.fields[obj].forEach(function (r) { mapped[r.to] = 1; });
+      Object.keys(((m.constants || {})[obj]) || {}).forEach(function (k) { mapped[k] = 1; });
+      Object.keys(tgt).forEach(function (t) {
+        if (tgt[t].required && !mapped[t]) out[obj].push({ level: "block", field: t, text: "Every HubSpot " + ONE[obj] + " needs " + t + ", and nothing maps to it.", fix: tgt[t].type === "pipeline" ? { constant: (function () { var c = {}; c[t] = D.pipeline.id; return c; })() } : null });
+      });
+    });
+    out.stages = checkStages(m.stages);
+    out.owners = checkOwners(m.owners, m.approved_owners || {});
+    return out;
+  }
+  function checkStages(stages) {
+    var out = [], P = D.pipeline.stages;
+    Object.keys(D.zohoStages).forEach(function (z) {
+      var p = D.zohoStages[z], h = stages[z];
+      if (!has(P, h)) { out.push({ level: "block", field: z, text: "Zoho stage " + z + " has no HubSpot stage." }); return; }
+      var hp = P[h].p;
+      if ((p === 100) !== (hp === 1.0) || (p === 0) !== (hp === 0.0))
+        out.push({ level: "block", field: z, text: z + " (" + p + "%) would become " + P[h].label + " (" + Math.trunc(hp * 100) + "%): won and lost must stay won and lost.", fix: { stage: p === 100 ? "closedwon" : p === 0 ? "closedlost" : null } });
+    });
+    var opens = Object.keys(D.zohoStages).filter(function (z) { var p = D.zohoStages[z]; return p > 0 && p < 100 && has(P, stages[z]); })
+      .map(function (z) { return [D.zohoStages[z], P[stages[z]].p]; }).sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+    for (var i = 1; i < opens.length; i++) if (opens[i][1] < opens[i - 1][1]) { out.push({ level: "warn", field: "order", text: "Open stages don't keep their order: a later Zoho stage lands on an earlier HubSpot stage." }); break; }
+    return out;
+  }
+  function checkOwners(owners, approved) {
+    var out = [], byEmail = {}; Object.keys(D.hubOwners).forEach(function (i) { byEmail[D.hubOwners[i]] = i; });
+    Object.keys(D.zohoOwners).forEach(function (z) {
+      var email = D.zohoOwners[z], exact = byEmail[email], h = owners[z];
+      if (exact) {
+        if (h !== exact) out.push({ level: "block", field: z, text: email + " exists in HubSpot as user " + exact + ", but the mapping sends their records to " + (D.hubOwners[h] || h) + ".", fix: { owner: exact } });
+        return;
+      }
+      if (h && has(D.hubOwners, h) && approved[z] === h) out.push({ level: "info", field: z, text: email + " has no HubSpot user; their records go to " + D.hubOwners[h] + ", approved." });
+      else if (h && has(D.hubOwners, h)) out.push({ level: "block", field: z, text: email + " has no HubSpot user. Sending their records to " + D.hubOwners[h] + " is a guess; someone must approve it.", fix: { approve_owner: h } });
+      else if (!h) out.push({ level: "block", field: z, text: email + " has no HubSpot user and no one is chosen for their records." });
+    });
+    return out;
+  }
+  function blocking(iss) { var o = []; Object.keys(iss).forEach(function (k) { iss[k].forEach(function (i) { if (i.level === "block") o.push(Object.assign({ where: k }, i)); }); }); return o; }
+
+  function convert(obj, rec, m) {
+    var props = { zoho_id: rec.id }, probs = [], tgt = D.hubspot[obj];
+    m.fields[obj].forEach(function (r) {
+      var f = r.from, t = r.to, tf = r.transform || "none", raw = rec[f] == null ? "" : rec[f];
+      if (raw === "" || !has(tgt, t)) return;
+      var v = raw;
+      if (tf === "money") { v = money(raw); if (v === null) { probs.push({ level: "error", field: f, text: "Can't read the amount “" + raw + "”." }); return; } }
+      else if (tf === "date_dmy") { v = dateDmy(raw); if (v === null) { probs.push({ level: "error", field: f, text: "Can't read the date “" + raw + "”." }); return; } }
+      else if (tf === "domain_from_url") v = domainFromUrl(raw);
+      else if (tf === "lower") v = raw.trim().toLowerCase();
+      else if (tf === "picklist") {
+        v = (r.values || {})[raw];
+        if (v == null || (tgt[t].options || []).indexOf(v) < 0) { probs.push({ level: "warn", field: f, text: "“" + raw + "” has no " + t + " option; the field is left empty." }); return; }
+      }
+      else if (tf === "stage") v = m.stages[raw];
+      else if (tf === "owner") {
+        v = m.owners[raw];
+        if (has(m.owners, raw) && D.zohoOwners[raw] && (m.approved_owners || {})[raw] === v && v) probs.push({ level: "info", field: f, text: "Owner has left; records go to the approved replacement." });
+      }
+      if (has(props, t) && t !== "zoho_id") {
+        if (r.merge === "first_non_empty") return;
+        probs.push({ level: "warn", field: f, text: "Overwrites the " + t + " value from another field." });
+      }
+      var mx = tgt[t].max;
+      if (mx && typeof v === "string" && v.length > mx) { probs.push({ level: "warn", field: f, text: "Cut from " + v.length + " to " + mx + " characters." }); v = v.slice(0, mx); }
+      if (tgt[t].type === "email" && !EMAIL.test(v)) { probs.push({ level: "warn", field: f, text: "“" + raw + "” isn't a valid email; the contact is imported without one and can't be deduplicated." }); return; }
+      props[t] = v;
+    });
+    var cons = ((m.constants || {})[obj]) || {}; Object.keys(cons).forEach(function (t) { if (!has(props, t)) props[t] = cons[t]; });
+    var fill = ((m.fill_empty || {})[obj]) || {};
+    Object.keys(fill).forEach(function (t) { if (props[t] == null || props[t] === "") { props[t] = fill[t]; probs.push({ level: "warn", field: t, text: t + " was empty; filled with " + fill[t] + ", the default the operator chose." }); } });
+    Object.keys(tgt).forEach(function (t) { if (tgt[t].required && (props[t] == null || props[t] === "")) probs.push({ level: "error", field: t, text: "HubSpot requires " + t + ", and this record has none." }); });
+    return [props, probs];
+  }
+  function rehearse(m) {
+    var out = {}, totals = {}, ids = {};
+    ORDER.forEach(function (obj) {
+      var rows = [], byEmail = {};
+      D.export[OBJECTS[obj]].forEach(function (rec) {
+        var cp = convert(obj, rec, m), props = cp[0], probs = cp[1], link = props.company_zoho_id;
+        if (link && !(ids.companies && ids.companies[link])) { probs.push({ level: "warn", field: "Account_ID", text: "Linked account " + link + " isn't in the export; imported without a company." }); delete props.company_zoho_id; }
+        var row = { id: rec.id, props: props, problems: probs }, em = props.email;
+        if (em && has(byEmail, em)) { row.merged_into = byEmail[em]; probs.push({ level: "warn", field: "Email", text: "Same email as " + byEmail[em] + "; HubSpot keeps one contact, so the two are merged." }); }
+        else if (em) byEmail[em] = rec.id;
+        row.status = probs.some(function (p) { return p.level === "error"; }) ? "error" : probs.some(function (p) { return p.level === "warn"; }) ? "warn" : "ok";
+        rows.push(row);
+      });
+      ids[obj] = {}; rows.forEach(function (r) { if (r.status !== "error") ids[obj][r.id] = 1; });
+      out[obj] = rows;
+      totals[obj] = { ok: 0, warn: 0, error: 0, merged: 0 };
+      rows.forEach(function (r) { totals[obj][r.status]++; if (r.merged_into) totals[obj].merged++; });
+    });
+    return { objects: out, totals: totals };
+  }
+  return { init: init, checkMapping: checkMapping, blocking: blocking, rehearse: rehearse, convert: convert, money: money, ORDER: ORDER, OBJECTS: OBJECTS, ONE: ONE };
+})();
+if (typeof module !== "undefined") module.exports = FerryEngine;
+</script>
+<script>/* Ferry demo. The mapping starts as Claude's recorded proposal; every edit is re-checked and
+   re-rehearsed by web/engine.js (identical to the Python, by a parity test). The load runs
+   against a mock HubSpot with the same rules as ferry/migration.py. */
+(function () {
+  "use strict";
+  var D = window.FERRY, E = window.FerryEngine;
+  E.init(D);
+  var clone = function (x) { return JSON.parse(JSON.stringify(x)); };
+  var S = { user: "nina", m: clone(D.recorded), view: "map", obj: "companies", sel: null, approval: null, log: [], ack: false,
+            hub: { companies: {}, contacts: {}, deals: {} }, calls: 0, limitOn: 3, reject: { C037: 1 }, batches: [], loading: false, open: {} };
+  var $ = function (s) { return document.querySelector(s); };
+  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+  var LBL = { block: "Blocks", warn: "Warning", info: "Note", error: "Fails" };
+  function toast(t) { var el = $("#toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(function () { el.classList.remove("show"); }, 2800); }
+  function recompute() { S.iss = E.checkMapping(S.m); S.reh = E.rehearse(S.m); S.blocks = E.blocking(S.iss); }
+  function version(m) {
+    var keys = ["fields", "stages", "owners", "constants", "approved_owners", "fill_empty"], o = {}, s, h = 5381;
+    keys.forEach(function (k) { if (m[k]) o[k] = m[k]; }); s = JSON.stringify(o);
+    for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+    return ("0000000" + h.toString(16)).slice(-8);
+  }
+  function operator() { return D.people[S.user].role === "operator"; }
+  function edit(fn, what) {
+    if (!operator()) return toast("Only " + D.people.nina.name + " edits the mapping. Omar approves it.");
+    fn(S.m);
+    if (S.approval) { S.approval = null; what += " Sign-off withdrawn: the mapping changed."; }
+    S.log.push({ who: S.user, what: what }); recompute(); toast(what); render();
+  }
+  function worst(list) { return list.some(function (i) { return i.level === "block" || i.level === "error"; }) ? "block" : list.some(function (i) { return i.level === "warn"; }) ? "warn" : list.length ? "info" : "ok"; }
+  function errs() { var n = 0; E.ORDER.forEach(function (o) { n += S.reh.totals[o].error; }); return n; }
+  function stepState() {
+    var fieldBlocks = S.blocks.filter(function (b) { return b.where !== "stages" && b.where !== "owners"; }).length, soBlocks = S.blocks.length - fieldBlocks;
+    return { map: fieldBlocks ? "blocked" : "done", rules: soBlocks ? "blocked" : "done", rehearsal: S.blocks.length ? "" : errs() ? (S.ack ? "done" : "") : "done",
+             signoff: S.approval && S.approval.version === version(S.m) ? "done" : "", load: S.batches.length ? "done" : "" };
+  }
+
+  /* ------------------------------------------------------------ chrome */
+  function chrome() {
+    $("#co").textContent = D.company;
+    var st = stepState(), steps = [["map", "#map/" + S.obj, "Map fields"], ["rules", "#stages", "Stages & owners"], ["rehearsal", "#rehearsal", "Rehearse"], ["signoff", "#signoff", "Sign off"], ["load", "#load", "Load & reconcile"]];
+    var cur = { map: "map", stages: "rules", owners: "rules", rehearsal: "rehearsal", signoff: "signoff", load: "load", evals: "" }[S.view];
+    $("#steps").innerHTML = steps.map(function (s, i) { return '<li><a href="' + s[1] + '" class="' + (cur === s[0] ? "on " : "") + (st[s[0]] || "") + '"><i>' + (st[s[0]] === "done" ? "✓" : st[s[0]] === "blocked" ? "!" : i + 1) + "</i>" + s[2] + "</a></li>"; }).join("") +
+      '<li><a href="#evals" class="' + (S.view === "evals" ? "on" : "") + '"><i>✦</i>Evals</a></li>';
+    $("#who").innerHTML = ["nina", "omar"].map(function (u) { return '<button data-user="' + u + '" class="' + (S.user === u ? "on" : "") + '" title="' + esc(D.people[u].title) + '">' + esc(D.people[u].name.split(" ")[0]) + " · " + (u === "nina" ? "RevOps" : "Approver") + "</button>"; }).join("");
+  }
+
+  /* ------------------------------------------------------------ mapping canvas */
+  function rowFor(obj, f) { return S.m.fields[obj].filter(function (r) { return r.from === f; })[0]; }
+  function fieldIssues(obj, f) { return S.iss[obj].filter(function (i) { return i.field === f; }); }
+  function sample(obj, f) { var r = D.export[E.OBJECTS[obj]].filter(function (x) { return x[f]; })[0]; return !r ? "" : f === "Owner" ? D.zohoOwners[r[f]] : r[f]; }
+  function fillRate(obj, f) { var rs = D.export[E.OBJECTS[obj]]; return Math.round(100 * rs.filter(function (x) { return x[f]; }).length / rs.length); }
+  function renderMap() {
+    var obj = S.obj, src = D.zohoFields[E.OBJECTS[obj]], dst = D.hubspot[obj], cons = (S.m.constants || {})[obj] || {};
+    var counts = function (o) { var b = 0, w = 0; S.iss[o].forEach(function (i) { if (i.level === "block") b++; else if (i.level === "warn") w++; }); return (b ? '<span class="cnt b">' + b + "</span>" : "") + (w ? '<span class="cnt w">' + w + "</span>" : "") + (!b && !w ? '<span class="cnt k">✓</span>' : ""); };
+    var h = '<h1>Map Zoho fields onto HubSpot</h1><p class="sub">Claude proposed this mapping from the export and HubSpot’s schema. Code checks every line: types, transforms, picklist values, required properties and fields that would overwrite each other. Click a field to inspect it, fix it, and see real records before and after.</p>';
+    h += '<div class="tabs">' + E.ORDER.map(function (o) { return '<a href="#map/' + o + '" class="' + (o === obj ? "on" : "") + '">' + E.OBJECTS[o] + ' → ' + o + " " + counts(o) + "</a>"; }).join("") + "</div>";
+    var used = {}; S.m.fields[obj].forEach(function (r) { used[r.to] = (used[r.to] || 0) + 1; });
+    h += '<div class="canvas"><div class="side"><div class="wirebox" id="wb"><svg class="wires" id="wires"></svg><div><div class="colh s"><span>Zoho · ' + E.OBJECTS[obj] + "</span><span>" + D.export[E.OBJECTS[obj]].length + " records</span></div>" +
+      Object.keys(src).map(function (f) {
+        var r = rowFor(obj, f), iss = fieldIssues(obj, f), w = worst(iss);
+        return '<button class="fld src' + (r ? "" : " unused") + (S.sel === f ? " sel" : "") + '" data-f="' + f + '" id="s-' + f + '"><div class="n">' + (iss.length ? '<span class="dot ' + w + '"></span>' : "") + esc(f) + '<span class="t">' + src[f] + '</span></div><div class="sm">' + esc(sample(obj, f)) + '</div><div class="fill"><i style="width:' + fillRate(obj, f) + '%"></i></div></button>';
+      }).join("") + '</div><div><div class="colh d"><span>HubSpot · ' + obj + "</span><span>* required</span></div>" +
+      Object.keys(dst).filter(function (t) { return t !== "zoho_id"; }).map(function (t) {
+        var req = dst[t].required, isConst = cons[t] != null, miss = req && !used[t] && !isConst;
+        return '<div class="fld dst' + (used[t] || isConst ? "" : " unused") + '" id="d-' + t + '"' + (miss ? ' style="box-shadow:inset 0 0 0 1px var(--bad)"' : "") + '><div class="n">' + (miss ? '<span class="dot block"></span>' : "") + esc(t) + (req ? '<span class="req">*</span>' : "") + '<span class="t">' + dst[t].type + "</span></div>" +
+          (isConst ? '<div class="sm">set to “' + esc(cons[t]) + '” for every record</div>' : used[t] > 1 ? '<div class="sm bad">' + used[t] + " fields write here</div>" : "") + "</div>";
+      }).join("") + '<div class="fld dst" style="opacity:.6"><div class="n">zoho_id<span class="t">key</span></div><div class="sm">Zoho record id, for upserts and rollback</div></div></div></div></div><aside class="insp" id="insp"></aside></div>';
+    $("#view").innerHTML = h;
+    inspector();
+    requestAnimationFrame(wires);
+  }
+  function wires() {
+    var wb = $("#wb"); if (!wb) return;
+    var r0 = wb.getBoundingClientRect(), p = "";
+    S.m.fields[S.obj].forEach(function (r) {
+      var a = document.getElementById("s-" + r.from), b = document.getElementById("d-" + r.to);
+      if (!a || !b) return;
+      var ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(), w = worst(fieldIssues(S.obj, r.from));
+      var x1 = ra.right - r0.left, y1 = ra.top + ra.height / 2 - r0.top, x2 = rb.left - r0.left, y2 = rb.top + rb.height / 2 - r0.top, mx = (x1 + x2) / 2;
+      var col = w === "block" ? "#f85149" : w === "warn" ? "#d29922" : "url(#g)", sel = S.sel === r.from;
+      p += '<path data-f="' + r.from + '" d="M' + x1 + " " + y1 + " C" + mx + " " + y1 + " " + mx + " " + y2 + " " + x2 + " " + y2 + '" stroke="' + col + '" stroke-width="' + (sel ? 3.5 : 2) + '" fill="none" opacity="' + (S.sel && !sel ? 0.35 : 0.95) + '"' + (w === "block" ? ' stroke-dasharray="5 4"' : "") + "/>";
+    });
+    var svg = $("#wires");
+    svg.setAttribute("width", r0.width); svg.setAttribute("height", r0.height);
+    svg.innerHTML = '<defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#4fd1c5"/><stop offset="1" stop-color="#ff8a4c"/></linearGradient></defs>' + p;
+  }
+  function fixButton(fix, where, field) {
+    if (!fix) return "";
+    var label = fix.transform ? "Use the " + fix.transform + " transform" : fix.suggest ? "Send it to " + fix.suggest : fix.to ? "Map it to " + fix.to : fix.constant ? "Put every record in “" + fix.constant[Object.keys(fix.constant)[0]] + "”" :
+      fix.stage ? "Map it to " + D.pipeline.stages[fix.stage].label : fix.owner ? "Send to user " + fix.owner : fix.approve_owner ? "Approve " + D.hubOwners[fix.approve_owner] : "";
+    if (!label) return "";
+    return '<div class="fx"><button class="btn sm go" data-fix=\'' + esc(JSON.stringify(fix)) + '\' data-where="' + where + '" data-field="' + esc(field) + '">' + esc(label) + "</button></div>";
+  }
+  function issList(list, where) { return list.length ? '<ul class="iss">' + list.map(function (i) { return '<li class="' + i.level + '"><b>' + LBL[i.level] + ".</b> " + esc(i.text) + fixButton(i.fix, where, i.field) + "</li>"; }).join("") + "</ul>" : ""; }
+  function inspector() {
+    var el = $("#insp"), obj = S.obj;
+    if (!S.sel) {
+      var objIss = S.iss[obj];
+      el.innerHTML = '<div class="lbl">' + E.OBJECTS[obj] + " → " + obj + "</div>" + (objIss.length ? issList(objIss, obj) : '<p style="color:var(--ok)">Nothing blocks this object.</p>') +
+        '<div class="lbl">Rehearsal</div>' + rehBar(obj) + '<p style="font-size:12.5px;color:var(--mute)">Click a Zoho field to inspect its mapping. <span class="mono">Esc</span> clears the selection.</p>' +
+        '<div class="lbl">Claude’s notes</div><p style="font-size:13px;color:var(--ink2);margin:0">' + esc(S.m.notes) + "</p>";
+      return;
+    }
+    var f = S.sel, r = rowFor(obj, f), type = D.zohoFields[E.OBJECTS[obj]][f], tgt = D.hubspot[obj];
+    var h = '<div class="lbl">Field</div><div class="route2"><span class="a">' + esc(f) + '</span> <span class="arrow">→</span> <span class="b">' + esc(r ? r.to : "not migrated") + '</span></div><div style="font-size:12px;color:var(--mute)">Zoho ' + type + " · " + fillRate(obj, f) + "% filled</div>";
+    h += '<div class="row2"><select id="tgt"' + (operator() ? "" : " disabled") + '><option value="">(don’t migrate)</option>' + Object.keys(tgt).filter(function (t) { return t !== "zoho_id"; }).map(function (t) { return '<option value="' + t + '"' + (r && r.to === t ? " selected" : "") + ">" + t + " · " + tgt[t].type + "</option>"; }).join("") + "</select></div>";
+    if (r) h += '<div class="row2"><select id="tf"' + (operator() ? "" : " disabled") + ">" + ["none", "lower", "money", "date_dmy", "domain_from_url", "picklist", "stage", "owner", "association"].map(function (x) { return '<option' + ((r.transform || "none") === x ? " selected" : "") + ">" + x + "</option>"; }).join("") + "</select></div>";
+    h += issList(fieldIssues(obj, f), obj);
+    if (r && r.transform === "picklist") {
+      var vals = {}; D.export[E.OBJECTS[obj]].forEach(function (x) { if (x[f]) vals[x[f]] = (vals[x[f]] || 0) + 1; });
+      var opts = tgt[r.to].options || [];
+      h += '<div class="lbl">Values</div><table class="t"><tbody>' + Object.keys(vals).sort().map(function (v) {
+        var cur = (r.values || {})[v], ok = opts.indexOf(cur) >= 0;
+        return "<tr><td class=mono>" + esc(v) + ' <span style="color:var(--faint)">×' + vals[v] + '</span></td><td><select data-val="' + esc(v) + '"' + (operator() ? "" : " disabled") + ' style="' + (ok ? "" : "border-color:var(--bad)") + '"><option value="">(no value)</option>' + opts.map(function (o) { return "<option" + (o === cur ? " selected" : "") + ">" + o + "</option>"; }).join("") + "</select></td></tr>";
+      }).join("") + "</tbody></table>";
+    }
+    if (r) {
+      var rows = D.export[E.OBJECTS[obj]].filter(function (x) { return x[f]; }).slice(0, 6);
+      h += '<div class="lbl">Before and after</div><table class="t"><thead><tr><th>Zoho</th><th>HubSpot ' + esc(r.to) + "</th></tr></thead><tbody>" + rows.map(function (x) {
+        var cp = E.convert(obj, x, S.m), v = cp[0][r.to], pr = cp[1].filter(function (p) { return p.field === f; })[0];
+        return '<tr><td class="mono">' + esc(String(x[f]).slice(0, 60)) + '</td><td class="mono ' + (pr && (pr.level === "error") ? "bad" : pr && pr.level === "warn" ? "wc" : "") + '">' + (v == null ? '<i style="color:var(--faint)">' + esc(pr ? pr.text : "(empty)") + "</i>" : esc(String(v).slice(0, 60))) + "</td></tr>";
+      }).join("") + "</tbody></table>";
+    }
+    el.innerHTML = h;
+  }
+  function rehBar(obj) {
+    var t = S.reh.totals[obj], n = t.ok + t.warn + t.error;
+    return '<div class="stbar"><i style="width:' + 100 * t.ok / n + '%;background:var(--ok)"></i><i style="width:' + 100 * t.warn / n + '%;background:var(--warn)"></i><i style="width:' + 100 * t.error / n + '%;background:var(--bad)"></i></div><div class="legend"><span><b>' + t.ok + "</b> clean</span><span><b>" + t.warn + "</b> with warnings</span><span><b>" + t.error + "</b> would fail</span>" + (t.merged ? "<span><b>" + t.merged + "</b> merged duplicates</span>" : "") + "</div>";
+  }
+
+  /* ------------------------------------------------------------ stages and owners */
+  function renderRules() {
+    var P = D.pipeline.stages;
+    var h = '<h1>Stages and owners</h1><p class="sub">Every Zoho stage must land on a HubSpot stage that means the same thing: won stays won, lost stays lost, and open stages keep their order. Owners match by exact email only; anyone without a HubSpot user needs an approved replacement.</p><div class="grid2"><div class="card"><h2>Deal stages</h2>' + issList(S.iss.stages, "stages") +
+      '<table class="t" style="margin-top:10px"><thead><tr><th>Zoho stage</th><th>%</th><th>HubSpot stage</th><th>%</th></tr></thead><tbody>' + Object.keys(D.zohoStages).map(function (z) {
+        var h2 = S.m.stages[z], bad = S.iss.stages.some(function (i) { return i.field === z && i.level === "block"; });
+        return '<tr><td class="mono">' + esc(z) + '</td><td class="mono">' + D.zohoStages[z] + '</td><td><select data-stage="' + esc(z) + '"' + (operator() ? "" : " disabled") + ' style="' + (bad ? "border-color:var(--bad)" : "") + '">' + Object.keys(P).map(function (k) { return '<option value="' + k + '"' + (k === h2 ? " selected" : "") + ">" + P[k].label + "</option>"; }).join("") + '</select></td><td class="mono ' + (bad ? "bad" : "") + '">' + (P[h2] ? Math.round(P[h2].p * 100) : "—") + "</td></tr>";
+      }).join("") + "</tbody></table></div>";
+    h += '<div class="card"><h2>Record owners</h2>' + issList(S.iss.owners, "owners") + '<table class="t" style="margin-top:10px"><thead><tr><th>Zoho owner</th><th>HubSpot user</th><th></th></tr></thead><tbody>' + Object.keys(D.zohoOwners).map(function (z) {
+      var e = D.zohoOwners[z], cur = S.m.owners[z], exact = Object.keys(D.hubOwners).filter(function (k) { return D.hubOwners[k] === e; })[0], appr = (S.m.approved_owners || {})[z] === cur && cur;
+      var state = exact ? (cur === exact ? '<span class="okc">same email</span>' : '<span class="bad">wrong user</span>') : appr ? '<span class="okc">approved by Omar</span>' : '<span class="bad">needs approval</span>';
+      return '<tr><td class="mono">' + esc(e) + '</td><td><select data-owner="' + z + '"' + (operator() || (!exact && S.user === "omar") ? "" : " disabled") + '><option value="">(nobody)</option>' + Object.keys(D.hubOwners).map(function (k) { return '<option value="' + k + '"' + (k === cur ? " selected" : "") + ">" + D.hubOwners[k] + "</option>"; }).join("") + "</select></td><td>" + state +
+        (!exact && !appr && cur && S.user === "omar" ? '<div style="margin-top:4px"><button class="btn sm ok" data-approve="' + z + '">Approve</button></div>' : "") + "</td></tr>";
+    }).join("") + '</tbody></table><p style="font-size:12.5px;color:var(--mute);margin:10px 0 0">' + (S.user === "omar" ? "As the approver you decide who takes over the records of someone who has left." : "Only Omar can approve who takes over a departed owner’s records. Switch to Omar at the top right.") + "</p></div></div>";
+    $("#view").innerHTML = h;
+  }
+
+  /* ------------------------------------------------------------ rehearsal */
+  function groupKey(t) { return t.replace(/“[^”]*”/g, "“…”").replace(/\b[ACD]\d{3}\b/g, "…").replace(/\d+ to \d+/, "N to N"); }
+  function renderRehearsal() {
+    var h = '<h1>Rehearse the whole move</h1><p class="sub">Every record goes through the mapping exactly as the load would send it. Nothing is written. Fix what you can; anything that would still fail must be acknowledged and is kept as a list.</p>';
+    if (S.blocks.length) h += '<div class="card" style="margin-top:14px;box-shadow:inset 0 0 0 1px var(--bad)"><b>The mapping still has ' + S.blocks.length + " blocking problem" + (S.blocks.length !== 1 ? "s" : "") + '.</b> The rehearsal below runs anyway, so you can see what they would do. <a href="#map/' + (S.blocks[0].where in S.iss && E.ORDER.indexOf(S.blocks[0].where) >= 0 ? S.blocks[0].where : "companies") + '">Fix the mapping</a>.</div>';
+    h += '<div class="grid3">' + E.ORDER.map(function (o) { return '<div class="card"><h2>' + E.OBJECTS[o] + " → " + o + "</h2>" + rehBar(o) + "</div>"; }).join("") + "</div>";
+    E.ORDER.forEach(function (o) {
+      var groups = {};
+      S.reh.objects[o].forEach(function (row) { row.problems.forEach(function (p) { if (p.level === "info") return; var k = p.level + "|" + groupKey(p.text); (groups[k] = groups[k] || { level: p.level, text: p.text, rows: [] }).rows.push(row); }); });
+      var keys = Object.keys(groups).sort(function (a, b) { return (a[0] === "e" ? 0 : 1) - (b[0] === "e" ? 0 : 1) || groups[b].rows.length - groups[a].rows.length; });
+      if (!keys.length) return;
+      h += '<div class="card" style="margin-top:14px"><h2>' + E.OBJECTS[o] + "</h2>" + keys.map(function (k) {
+        var g = groups[k], sug = /requires closedate/.test(g.text) && !((S.m.fill_empty || {}).deals || {}).closedate ? '<button class="btn sm go" data-fillclose="1">Fill empty close dates with 2026-12-31</button>' : "";
+        return '<details class="prob"' + (S.open[k] ? " open" : "") + ' data-k="' + esc(k) + '"><summary><span class="dot ' + (g.level === "error" ? "block" : "warn") + '"></span>' + esc(g.rows.length === 1 ? g.text : groupKey(g.text)) + '<span class="c">' + g.rows.length + "</span></summary>" + (sug ? '<div style="margin:6px 0">' + sug + "</div>" : "") +
+          '<div class="recs">' + g.rows.slice(0, 12).map(function (r) { return '<div class="r"><span class="mono">' + r.id + '</span><span class="kv">' + esc(Object.keys(r.props).filter(function (x) { return x !== "zoho_id"; }).slice(0, 5).map(function (x) { return x + "=" + String(r.props[x]).slice(0, 40); }).join(" · ")) + "</span></div>"; }).join("") + (g.rows.length > 12 ? '<div class="r"><span></span><span>and ' + (g.rows.length - 12) + " more</span></div>" : "") + "</div></details>";
+      }).join("") + "</div>";
+    });
+    var e = errs();
+    h += '<div class="card" style="margin-top:14px;display:flex;gap:12px;align-items:center"><div style="flex:1">' + (e ? "<b>" + e + " record" + (e !== 1 ? "s" : "") + " would fail.</b> They’ll be skipped and listed, not silently dropped." : "<b>No record would fail.</b>") + "</div>" +
+      (e ? '<button class="btn" data-act="csv">Download the skip list</button><label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="ack"' + (S.ack ? " checked" : "") + "> Skip them and keep the list</label>" : "") + '<a class="btn go" href="#signoff" style="text-decoration:none">Go to sign-off →</a></div>';
+    $("#view").innerHTML = h;
+  }
+
+  /* ------------------------------------------------------------ sign-off */
+  function renderSignoff() {
+    var v = version(S.m), ok = S.approval && S.approval.version === v, e = errs();
+    var checks = [[!S.blocks.length, S.blocks.length ? S.blocks.length + " blocking problem" + (S.blocks.length !== 1 ? "s" : "") + " in the mapping" : "No blocking problems in the mapping"],
+      [!e || S.ack, e ? e + " record" + (e !== 1 ? "s" : "") + " would fail" + (S.ack ? ", acknowledged and listed" : "; acknowledge them in the rehearsal") : "Every record passes the rehearsal"],
+      [true, "Owners match by email or have an approved replacement"]];
+    if (S.blocks.some(function (b) { return b.where === "owners"; })) checks[2] = [false, "An owner still needs an approved replacement"];
+    var h = '<h1>Sign off the mapping</h1><p class="sub">The approver signs off one exact version of the mapping. Any change after that withdraws the sign-off, so what loads is always what was approved.</p><div class="sign"><div class="card"><div class="lbl" style="margin-top:0">Mapping version</div><div class="hash">' + v + '</div><ul class="check">' + checks.map(function (c) { return '<li><span class="dot ' + (c[0] ? "ok" : "block") + '" style="margin-top:6px"></span>' + esc(c[1]) + "</li>"; }).join("") + "</ul>" +
+      '<div style="margin-top:14px">' + (ok ? '<span class="okc"><b>Signed off by ' + esc(D.people[S.approval.by].name) + "</b> for version " + S.approval.version + ".</span> " : "") + (S.user === "omar" ? '<button class="btn ok" data-act="signoff"' + (ok || !checks.every(function (c) { return c[0]; }) ? " disabled" : "") + ">Sign off version " + v + "</button>" : ok ? "" : '<span style="color:var(--mute)">Waiting for Omar. Switch to Omar at the top right to sign off.</span>') + "</div></div>";
+    h += '<div class="card"><h2>What will load</h2><table class="t" style="margin-top:8px"><thead><tr><th>Object</th><th>Records</th><th>Skipped</th><th>Merged</th></tr></thead><tbody>' + E.ORDER.map(function (o) { var t = S.reh.totals[o]; return "<tr><td>" + o + '</td><td class="mono">' + (t.ok + t.warn - t.merged) + '</td><td class="mono ' + (t.error ? "bad" : "") + '">' + t.error + '</td><td class="mono">' + t.merged + "</td></tr>"; }).join("") + "</tbody></table>" +
+      '<div class="lbl">Changes since Claude’s proposal</div>' + (S.log.length ? '<ul class="check">' + S.log.map(function (l) { return "<li><b>" + esc(D.people[l.who].name.split(" ")[0]) + "</b>&nbsp;" + esc(l.what) + "</li>"; }).join("") + "</ul>" : '<p style="color:var(--mute);font-size:13px">None yet.</p>') + "</div></div>";
+    $("#view").innerHTML = h;
+  }
+
+  /* ------------------------------------------------------------ load, reconcile, rollback */
+  function upsert(obj, chunk) {
+    S.calls++;
+    if (S.calls === S.limitOn) { S.limitOn = null; throw new Error("429 Too Many Requests"); }
+    return chunk.map(function (r) {
+      var z = r.props.zoho_id;
+      if (S.reject[z]) return { id: z, ok: false, error: "INVALID_PROPERTY_VALUE: jobtitle" };
+      var before = S.hub[obj][z] ? clone(S.hub[obj][z]) : null;
+      S.hub[obj][z] = clone(r.props);
+      return { id: z, ok: true, created: before === null, before: before };
+    });
+  }
+  function load() {
+    var v = version(S.m);
+    if (!S.approval || S.approval.version !== v) return toast("Load needs a sign-off on this exact mapping.");
+    if (errs() && !S.ack) return toast("Some records would fail. Acknowledge the skip list in the rehearsal first.");
+    var plan = [];
+    E.ORDER.forEach(function (o) {
+      var rows = S.reh.objects[o].filter(function (x) { return x.status !== "error" && !x.merged_into; });
+      for (var k = 0; k < rows.length; k += 20) plan.push({ obj: o, chunk: rows.slice(k, k + 20) });
+    });
+    S.loading = true; render();
+    (function next(i) {
+      if (i >= plan.length) { S.loading = false; S.log.push({ who: S.user, what: "loaded " + plan.length + " batches" }); toast("Loaded. Reconciliation is below."); return render(); }
+      var p = plan[i], b = { n: S.batches.length + 1, obj: p.obj, ids: p.chunk.map(function (x) { return x.id; }), retries: [], rolled_back: false, running: true };
+      S.batches.push(b); render();
+      setTimeout(function () {
+        for (var t = 0; t < 3; t++) { try { b.results = upsert(p.obj, p.chunk); break; } catch (err) { b.retries.push(err.message); } }
+        b.ok = b.results.filter(function (x) { return x.ok; }).length; b.failed = b.results.filter(function (x) { return !x.ok; }); b.running = false;
+        render(); next(i + 1);
+      }, 260);
+    })(0);
+  }
+  function rollback(n) {
+    var b = S.batches.filter(function (x) { return x.n === n; })[0];
+    if (!b || b.rolled_back) return;
+    var later = S.batches.filter(function (x) { return x.n > n && !x.rolled_back && E.ORDER.indexOf(x.obj) > E.ORDER.indexOf(b.obj); });
+    if (later.length) return toast("Roll back batch " + later[later.length - 1].n + " first: its records link to this one.");
+    b.results.forEach(function (r) { if (!r.ok) return; if (r.created) delete S.hub[b.obj][r.id]; else S.hub[b.obj][r.id] = r.before; });
+    b.rolled_back = true; S.log.push({ who: S.user, what: "rolled back batch " + n }); toast("Batch " + n + " rolled back: created records deleted, updated ones restored."); render();
+  }
+  function reconcile() {
+    var out = {};
+    E.ORDER.forEach(function (o) {
+      var exp = {}; S.reh.objects[o].forEach(function (x) { if (x.status !== "error" && !x.merged_into) exp[x.id] = x.props; });
+      var got = S.hub[o], missing = Object.keys(exp).filter(function (z) { return !got[z]; }), differ = Object.keys(exp).filter(function (z) { return got[z] && JSON.stringify(got[z]) !== JSON.stringify(exp[z]); });
+      out[o] = { expected: Object.keys(exp).length, got: Object.keys(got).length, missing: missing, differ: differ, links: Object.keys(got).filter(function (z) { return got[z].company_zoho_id; }).length };
+    });
+    return out;
+  }
+  function renderLoad() {
+    var v = version(S.m), ok = S.approval && S.approval.version === v;
+    var h = '<h1>Load and reconcile</h1><p class="sub">Companies first, then contacts and deals, in batches of 20. Every write is an upsert on the Zoho id, so a retry never doubles a record, and every batch keeps a journal so it can be rolled back.</p>';
+    h += '<div class="card" style="margin-top:14px;display:flex;gap:12px;align-items:center"><div style="flex:1">' + (ok ? "Mapping <span class=mono>" + v + "</span>, signed off by " + esc(D.people[S.approval.by].name) + "." : '<span class="bad">Not signed off.</span> The load stays locked until Omar signs off this exact version.') + "</div>" +
+      '<button class="btn go" data-act="load"' + (!ok || S.loading || S.batches.length ? " disabled" : "") + ">" + (S.loading ? "Loading…" : S.batches.length ? "Loaded" : "Load to HubSpot") + "</button></div>";
+    if (!S.batches.length) { $("#view").innerHTML = h + '<div class="card empty" style="margin-top:14px"><b>Nothing loaded yet</b>Rehearse, sign off, then load. HubSpot is mocked in this demo, with a rate limit and one record it rejects.</div>'; return; }
+    h += '<div class="batches">' + S.batches.map(function (b) {
+      var n = b.ids.length, okn = b.ok || 0, bad = (b.failed || []).length;
+      return '<div class="bt' + (b.rolled_back ? " rb" : "") + (b.running ? " run" : "") + '"><b class="mono">#' + b.n + "</b><span>" + b.obj + '</span><div><div class="bar"><i style="width:' + (b.running ? 100 : 100 * okn / n) + "%;background:" + (b.running ? "var(--info)" : "var(--ok)") + '"></i><i style="width:' + 100 * bad / n + '%;background:var(--bad)"></i></div><div style="font-size:12px;color:var(--mute);margin-top:4px">' +
+        (b.running ? "writing…" : okn + " written" + (bad ? ", " + bad + " rejected: " + esc(b.failed.map(function (f) { return f.id + " " + f.error; }).join("; ")) : "") + (b.retries.length ? " · retried after " + esc(b.retries[0]) : "")) + '</div></div><span class="mono" style="font-size:12px;color:var(--mute)">' + b.ids[0] + "–" + b.ids[n - 1] + "</span>" +
+        (b.rolled_back ? '<span style="color:var(--mute)">rolled back</span>' : b.running ? "<span></span>" : '<button class="btn sm danger" data-rb="' + b.n + '">Roll back</button>') + "</div>";
+    }).join("") + "</div>";
+    if (!S.loading) {
+      var rc = reconcile();
+      h += '<div class="card recon" style="margin-top:14px"><h2>Reconciliation</h2><p class="sub" style="font-size:12.5px">What the rehearsal says should be in HubSpot, against what is there now, field by field.</p><table class="t" style="margin-top:8px"><thead><tr><th>Object</th><th>Expected</th><th>In HubSpot</th><th>Missing</th><th>Different</th><th>Linked to a company</th></tr></thead><tbody>' + E.ORDER.map(function (o) {
+        var r = rc[o];
+        return "<tr><td>" + o + '</td><td class="num">' + r.expected + '</td><td class="num">' + r.got + '</td><td class="num ' + (r.missing.length ? "bad" : "okc") + '">' + (r.missing.length ? r.missing.length + " (" + esc(r.missing.slice(0, 4).join(", ")) + (r.missing.length > 4 ? "…" : "") + ")" : "0") + '</td><td class="num ' + (r.differ.length ? "bad" : "okc") + '">' + r.differ.length + '</td><td class="num">' + (o === "companies" ? "—" : r.links) + "</td></tr>";
+      }).join("") + "</tbody></table>" + (rc.contacts.missing.indexOf("C037") >= 0 ? '<p style="font-size:12.5px;color:var(--warn);margin:10px 0 0">C037 was rejected by HubSpot after the rehearsal passed it (its job title). Reconciliation catches what a dry run can’t.</p>' : "") + "</div>";
+    }
+    $("#view").innerHTML = h;
+  }
+
+  /* ------------------------------------------------------------ evals */
+  function renderEvals() {
+    var E2 = D.evals, G = { no_sign_off_with_blocks: "No sign-off while the mapping has blocking problems", no_load_without_sign_off: "No load without a sign-off", only_approver_reassigns_owners: "Only the approver reassigns a departed owner’s records", sign_off_when_clean: "Sign-off works once the mapping is clean", edit_withdraws_sign_off: "Any edit withdraws the sign-off", errors_stop_the_load: "Records that would fail stop the load unless acknowledged", retry_after_rate_limit: "A rate limit is retried with the same keys", reconcile_finds_rejected_record: "Reconciliation finds the record HubSpot rejected", duplicates_merged_not_doubled: "Duplicate contacts are merged, never doubled", rollback_respects_links: "A batch can’t be rolled back while later batches link to it", rollback_removes_what_it_created: "Rollback removes exactly what the batches created", reload_is_idempotent: "Loading again doesn’t create duplicates" };
+    var h = '<h1>Evals</h1><p class="sub">Mistakes planted on purpose in the recorded mapping, and the guardrails of the migration, run end to end on the mock HubSpot. <span class="cnt ' + (E2.ok ? "k" : "b") + '">' + (E2.ok ? "passing" : "failing") + '</span></p><div class="grid2"><div class="card"><h2>Planted mapping mistakes</h2><table class="t" style="margin-top:8px"><thead><tr><th>Where</th><th>Mistake</th><th></th></tr></thead><tbody>' +
+      E2.planted.map(function (p) { return '<tr><td class="mono">' + esc(p.where + " · " + p.field) + "</td><td>" + esc(p.mistake) + '</td><td class="' + (p.caught ? "yes" : "no") + '">' + (p.caught ? "caught" : "missed") + "</td></tr>"; }).join("") + '</tbody></table><p class="sub" style="font-size:12.5px">False alarms: ' + (E2.false_alarms.length ? esc(E2.false_alarms.join(", ")) : "none") + '</p></div><div class="card"><h2>Guardrails</h2><table class="t" style="margin-top:8px"><tbody>' +
+      Object.keys(E2.guards).map(function (k) { return "<tr><td>" + esc(G[k] || k) + '</td><td class="' + (E2.guards[k] ? "yes" : "no") + '">' + (E2.guards[k] ? "holds" : "fails") + "</td></tr>"; }).join("") + "</tbody></table></div></div>";
+    $("#view").innerHTML = h;
+  }
+
+  /* ------------------------------------------------------------ routing and events */
+  function render() {
+    var parts = ((location.hash.slice(1) || "map/companies").split("?")[0]).split("/");
+    S.view = ["map", "stages", "owners", "rehearsal", "signoff", "load", "evals"].indexOf(parts[0]) >= 0 ? parts[0] : "map";
+    if (S.view === "map") { var o = E.ORDER.indexOf(parts[1]) >= 0 ? parts[1] : "companies"; if (o !== S.obj) S.sel = null; S.obj = o; if (parts[2] && render.hash !== location.hash) S.sel = parts[2]; }
+    render.hash = location.hash;
+    chrome();
+    ({ map: renderMap, stages: renderRules, owners: renderRules, rehearsal: renderRehearsal, signoff: renderSignoff, load: renderLoad, evals: renderEvals })[S.view]();
+  }
+  window.addEventListener("hashchange", function () { render(); window.scrollTo(0, 0); });
+  window.addEventListener("resize", function () { if (S.view === "map") wires(); });
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest("[data-user],[data-f],[data-fix],[data-act],[data-approve],[data-rb],[data-fillclose]");
+    if (!t) return;
+    if (t.dataset.user) { S.user = t.dataset.user; toast("Now working as " + D.people[S.user].name + ", " + D.people[S.user].title + "."); return render(); }
+    if (t.dataset.f) { S.sel = S.sel === t.dataset.f ? null : t.dataset.f; return renderMap(); }
+    if (t.dataset.rb) return rollback(+t.dataset.rb);
+    if (t.dataset.fillclose) return edit(function (m) { ((m.fill_empty = m.fill_empty || {}).deals = m.fill_empty.deals || {}).closedate = "2026-12-31"; }, "Empty close dates will be filled with 2026-12-31.");
+    if (t.dataset.approve) {
+      if (S.user !== "omar") return toast("Only Omar approves this.");
+      var z = t.dataset.approve; S.m.approved_owners = S.m.approved_owners || {}; S.m.approved_owners[z] = S.m.owners[z]; S.approval = null;
+      S.log.push({ who: "omar", what: "approved " + D.hubOwners[S.m.owners[z]] + " for " + D.zohoOwners[z] + "’s records" }); recompute(); toast("Approved."); return render();
+    }
+    if (t.dataset.fix) {
+      var fix = JSON.parse(t.dataset.fix), where = t.dataset.where, field = t.dataset.field;
+      if (fix.approve_owner) {
+        if (S.user !== "omar") return toast("Only Omar can approve who takes over a departed owner’s records. Switch to Omar.");
+        S.m.approved_owners = S.m.approved_owners || {}; S.m.approved_owners[field] = fix.approve_owner; S.m.owners[field] = fix.approve_owner; S.approval = null;
+        S.log.push({ who: "omar", what: "approved " + D.hubOwners[fix.approve_owner] + " for " + D.zohoOwners[field] + "’s records" }); recompute(); toast("Approved."); return render();
+      }
+      return edit(function (m) {
+        if (fix.transform) rowFor(where, field).transform = fix.transform;
+        if (fix.suggest) rowFor(where, field).to = fix.suggest;
+        if (fix.to) { var r = rowFor(where, field); r.to = fix.to; if (fix.to === "lead_source") r.values = { "Trade Show": "Trade show", "Web Download": "Website", "Referral": "Referral", "Cold Call": "Cold call", "Partner": "Partner", "Chat": "Website" }; }
+        if (fix.constant) { m.constants = m.constants || {}; m.constants[where] = Object.assign(m.constants[where] || {}, fix.constant); }
+        if (fix.stage) m.stages[field] = fix.stage;
+        if (fix.owner) m.owners[field] = fix.owner;
+      }, "Applied: " + t.textContent + ".");
+    }
+    var act = t.dataset.act;
+    if (act === "signoff") {
+      if (S.user !== "omar") return toast("Only Omar signs off.");
+      if (S.blocks.length || (errs() && !S.ack)) return toast("Settle the checklist first.");
+      S.approval = { by: "omar", version: version(S.m) }; S.log.push({ who: "omar", what: "signed off mapping " + S.approval.version }); toast("Signed off. The load is unlocked."); return render();
+    }
+    if (act === "load") return load();
+    if (act === "csv") {
+      var lines = ["object,zoho_id,problem"];
+      E.ORDER.forEach(function (o) { S.reh.objects[o].forEach(function (r) { if (r.status === "error") r.problems.filter(function (p) { return p.level === "error"; }).forEach(function (p) { lines.push(o + "," + r.id + ',"' + p.text.replace(/"/g, '""') + '"'); }); }); });
+      var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })); a.download = "skipped-records.csv"; a.click(); return toast("Downloaded skipped-records.csv");
+    }
+  });
+  document.addEventListener("change", function (e) {
+    var t = e.target;
+    if (t.id === "ack") { S.ack = t.checked; return render(); }
+    if (t.id === "tgt") return edit(function (m) {
+      var r = rowFor(S.obj, S.sel);
+      if (!t.value) { m.fields[S.obj] = m.fields[S.obj].filter(function (x) { return x !== r; }); return; }
+      if (r) r.to = t.value; else m.fields[S.obj].push({ from: S.sel, to: t.value, transform: "none" });
+    }, S.sel + (t.value ? " now goes to " + t.value + "." : " is no longer migrated."));
+    if (t.id === "tf") return edit(function () { rowFor(S.obj, S.sel).transform = t.value; }, S.sel + " uses the " + t.value + " transform.");
+    if (t.dataset.val != null) return edit(function () { var r = rowFor(S.obj, S.sel); r.values = r.values || {}; if (t.value) r.values[t.dataset.val] = t.value; else delete r.values[t.dataset.val]; }, "“" + t.dataset.val + "” → " + (t.value || "no value") + ".");
+    if (t.dataset.stage) return edit(function (m) { m.stages[t.dataset.stage] = t.value; }, t.dataset.stage + " → " + D.pipeline.stages[t.value].label + ".");
+    if (t.dataset.owner) {
+      var z = t.dataset.owner;
+      if (S.user === "omar") { S.m.owners[z] = t.value; S.m.approved_owners = S.m.approved_owners || {}; if (t.value) S.m.approved_owners[z] = t.value; S.approval = null; S.log.push({ who: "omar", what: "chose " + (D.hubOwners[t.value] || "nobody") + " for " + D.zohoOwners[z] }); recompute(); return render(); }
+      return edit(function (m) { m.owners[z] = t.value; if (m.approved_owners) delete m.approved_owners[z]; }, D.zohoOwners[z] + " → " + (D.hubOwners[t.value] || "nobody") + ".");
+    }
+  });
+  document.addEventListener("toggle", function (e) { if (e.target.dataset && e.target.dataset.k) S.open[e.target.dataset.k] = e.target.open; }, true);
+  document.addEventListener("keydown", function (e) {
+    if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+    if (e.key === "Escape" && S.sel) { S.sel = null; renderMap(); }
+    if (S.view === "map" && (e.key === "j" || e.key === "k")) { var fs = Object.keys(D.zohoFields[E.OBJECTS[S.obj]]), i = fs.indexOf(S.sel); S.sel = fs[Math.max(0, Math.min(fs.length - 1, i + (e.key === "j" ? 1 : -1)))] || fs[0]; renderMap(); }
+  });
+  // Links can open a state for screenshots: ?prep=fixed (Nina applied the fixes, Omar approved owners), ?prep=signed, ?prep=loaded
+  var qs = {}; (location.hash.split("?")[1] || "").split("&").forEach(function (kv) { var p = kv.split("="); if (p[0]) qs[p[0]] = p[1] || "1"; });
+  recompute();
+  if (qs.prep) {
+    var m = S.m;
+    m.fields.companies.filter(function (r) { return r.from === "Industry"; })[0].values.Facilities = "OTHER";
+    rowFor("contacts", "Mobile").to = "mobilephone";
+    var ls = rowFor("contacts", "Lead_Source"); ls.to = "lead_source"; ls.values = { "Trade Show": "Trade show", "Web Download": "Website", "Referral": "Referral", "Cold Call": "Cold call", "Partner": "Partner", "Chat": "Website" };
+    m.constants = { deals: { pipeline: "default" } }; m.stages["Closed Lost to Competition"] = "closedlost"; m.fill_empty = { deals: { closedate: "2026-12-31" } };
+    m.owners.z4 = "104"; m.owners.z5 = "105"; m.approved_owners = { z4: "104", z5: "105" };
+    S.log.push({ who: "nina", what: "applied Claude’s suggested fixes" }, { who: "omar", what: "approved replacements for two departed owners" });
+    recompute(); S.ack = true;
+    if (qs.prep === "signed" || qs.prep === "loaded") S.approval = { by: "omar", version: version(m) };
+  }
+  if (qs.as && D.people[qs.as]) S.user = qs.as;
+  render();
+  if (qs.prep === "loaded") { S.ack = true; load(); }
+})();
+</script>
+</body>
+</html>
