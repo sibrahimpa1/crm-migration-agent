@@ -1,0 +1,3 @@
+# Core and offline demo use the standard library only.
+pytest>=7
+# Live mapping: anthropic>=1,<2

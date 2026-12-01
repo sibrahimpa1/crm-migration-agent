@@ -1,0 +1,50 @@
+{
+  "_about": "The field, value, stage and owner mapping Claude proposed from the Zoho export and HubSpot's schema, replayed offline. Some entries are wrong on purpose; ferry/mapping.py must catch each one (see evals.py).",
+  "fields": {
+    "companies": [
+      {"from": "Account_Name", "to": "name", "transform": "none"},
+      {"from": "Website", "to": "domain", "transform": "domain_from_url"},
+      {"from": "Phone", "to": "phone", "transform": "none"},
+      {"from": "Industry", "to": "industry", "transform": "picklist",
+       "values": {"Construction": "CONSTRUCTION", "Manufacturing": "MANUFACTURING", "Retail": "RETAIL", "Wholesale": "WHOLESALE"}},
+      {"from": "Annual_Revenue", "to": "annualrevenue", "transform": "money"},
+      {"from": "Billing_City", "to": "city", "transform": "none"},
+      {"from": "Billing_Country", "to": "country", "transform": "none"},
+      {"from": "Description", "to": "description", "transform": "none"},
+      {"from": "Owner", "to": "hubspot_owner_id", "transform": "owner"}
+    ],
+    "contacts": [
+      {"from": "Email", "to": "email", "transform": "lower"},
+      {"from": "First_Name", "to": "firstname", "transform": "none"},
+      {"from": "Last_Name", "to": "lastname", "transform": "none"},
+      {"from": "Phone", "to": "phone", "transform": "none"},
+      {"from": "Mobile", "to": "phone", "transform": "none"},
+      {"from": "Title", "to": "jobtitle", "transform": "none"},
+      {"from": "Lead_Source", "to": "hs_lead_status", "transform": "picklist",
+       "values": {"Trade Show": "NEW", "Web Download": "OPEN", "Referral": "CONNECTED", "Cold Call": "IN_PROGRESS", "Partner": "OPEN_DEAL", "Chat": "NEW"}},
+      {"from": "Owner", "to": "hubspot_owner_id", "transform": "owner"},
+      {"from": "Account_ID", "to": "company_zoho_id", "transform": "association"}
+    ],
+    "deals": [
+      {"from": "Deal_Name", "to": "dealname", "transform": "none"},
+      {"from": "Amount", "to": "amount", "transform": "money"},
+      {"from": "Closing_Date", "to": "closedate", "transform": "date_dmy"},
+      {"from": "Stage", "to": "dealstage", "transform": "stage"},
+      {"from": "Description", "to": "description", "transform": "none"},
+      {"from": "Owner", "to": "hubspot_owner_id", "transform": "owner"},
+      {"from": "Account_ID", "to": "company_zoho_id", "transform": "association"}
+    ]
+  },
+  "stages": {
+    "Qualification": "appointmentscheduled",
+    "Needs Analysis": "qualifiedtobuy",
+    "Value Proposition": "presentationscheduled",
+    "Proposal/Price Quote": "decisionmakerboughtin",
+    "Negotiation/Review": "contractsent",
+    "Closed Won": "closedwon",
+    "Closed Lost": "closedlost",
+    "Closed Lost to Competition": "closedwon"
+  },
+  "owners": {"z1": "101", "z2": "102", "z3": "103", "z4": "104", "z5": "101"},
+  "notes": "Zoho Accounts become HubSpot companies, Contacts become contacts and Deals become deals in the default pipeline. Owners are matched by email. Amounts and dates are converted from the export's formats."
+}

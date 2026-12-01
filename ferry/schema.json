@@ -1,0 +1,14 @@
+{
+  "type": "object", "additionalProperties": false, "required": ["fields", "stages", "owners", "notes"],
+  "properties": {
+    "notes": {"type": "string"},
+    "fields": {"type": "object", "additionalProperties": false, "required": ["companies", "contacts", "deals"],
+      "properties": {"companies": {"$ref": "#/$defs/rows"}, "contacts": {"$ref": "#/$defs/rows"}, "deals": {"$ref": "#/$defs/rows"}}},
+    "stages": {"type": "object", "additionalProperties": {"type": "string"}},
+    "owners": {"type": "object", "additionalProperties": {"type": "string"}}
+  },
+  "$defs": {"rows": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["from", "to", "transform"],
+    "properties": {"from": {"type": "string"}, "to": {"type": "string"},
+      "transform": {"type": "string", "enum": ["none", "lower", "money", "date_dmy", "domain_from_url", "picklist", "stage", "owner", "association"]},
+      "values": {"type": "object", "additionalProperties": {"type": "string"}}}}}}
+}
