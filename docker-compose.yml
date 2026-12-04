@@ -1,0 +1,5 @@
+services:
+  ferry:
+    build: .
+    ports: ["8003:8000"]
+    volumes: ["./var:/app/var"]

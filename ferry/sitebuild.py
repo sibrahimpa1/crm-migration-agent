@@ -15,14 +15,41 @@ WEB = ROOT / "web"
 def payload():
     return {"company": COMPANY, "people": PEOPLE, "export": EXPORT, "hubspot": HUBSPOT, "pipeline": PIPELINE, "hubOwners": HUBSPOT_OWNERS,
             "zohoFields": ZOHO_FIELDS, "zohoOwners": ZOHO_OWNERS, "zohoStages": ZOHO_STAGES, "recorded": evals.RECORDED,
-            "fixes": [label for label, _ in fixes.ALL], "evals": evals.run()}
+            "fixes": [label for label, _ in fixes.ALL], "evals": evals.run(), "svc": svc_payload()}
+
+
+HOW = {"zoho": "v2 records API. Amounts come in the user's locale (some had German), dates day-first, owners by user id.",
+       "salesforce": "SOQL over Account, Contact and Opportunity. 18-character ids, ISO dates, numbers as numbers, custom fields end in __c.",
+       "pipedrive": "/organizations, /persons and /deals. Emails and phones are lists, custom fields are hashed keys with option ids, won and lost are a status."}
+
+
+def svc_payload():
+    from . import matching as MT
+    from . import sources as SRC
+    from .platform.logs import RECENT
+    from .service import demo_run
+    RECENT.clear()
+    svc = demo_run()
+    sn = svc.snapshot()
+    src = {"list": list(SRC.SOURCES), "fields": SRC.FIELDS}
+    for k in SRC.SOURCES:
+        src[k] = {"name": SRC.NAMES[k], "objects": SRC.OBJECT_NAMES[k], "how": HOW[k], "losses": SRC.LOSSES[k], "sample": SRC.sample(k, 4)}
+    who = {}
+    for a in reversed(sn["audit"]):
+        if a["action"] in ("match.merge", "match.separate"):
+            who[a["target"].split(":")[1]] = a["actor"]
+    first = next(j for j in reversed(sn["jobs"]) if j["kind"] == "source.extract")
+    sn.update({"sources": src, "match_who": who, "rules": MT.RULES, "c005": svc.hub.objects["contacts"]["C005"],
+               "extract_error": "Zoho 429: API credit limit reached, retry later" if first["attempts"] > 1 else "",
+               "logs": [{k: v for k, v in r.items() if k != "ts"} for r in RECENT]})
+    return sn
 
 
 def build(out=ROOT / "site" / "index.html"):
     html = (WEB / "index.html").read_text()
     data = json.dumps(payload(), separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
     for key, val in (("/*CSS*/", (WEB / "style.css").read_text()), ("/*DATA*/", "window.FERRY = " + data + ";"),
-                     ("/*ENGINE*/", (WEB / "engine.js").read_text()), ("/*APP*/", (WEB / "app.js").read_text())):
+                     ("/*ENGINE*/", (WEB / "engine.js").read_text()), ("/*APP*/", (WEB / "app.js").read_text()), ("/*OPS*/", (WEB / "ops.js").read_text())):
         html = html.replace(key, val)
     assert not re.search(r"<script[^>]+src=|<link[^>]+href=\"http", html), "the demo page must be self-contained"
     Path(out).parent.mkdir(exist_ok=True)

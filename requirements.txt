@@ -1,3 +1,7 @@
 # Core and offline demo use the standard library only.
 pytest>=7
+# The service (FERRY_SERVICE=1)
+fastapi<0.130
+httpx<0.29
+uvicorn<0.40
 # Live mapping: anthropic>=1,<2

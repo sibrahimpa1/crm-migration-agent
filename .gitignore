@@ -5,3 +5,4 @@ __pycache__/
 .DS_Store
 tests/node_modules/
 tests/package*.json
+var/

@@ -37,10 +37,11 @@
   /* ------------------------------------------------------------ chrome */
   function chrome() {
     $("#co").textContent = D.company;
-    var st = stepState(), steps = [["map", "#map/" + S.obj, "Map fields"], ["rules", "#stages", "Stages & owners"], ["rehearsal", "#rehearsal", "Rehearse"], ["signoff", "#signoff", "Sign off"], ["load", "#load", "Load & reconcile"]];
-    var cur = { map: "map", stages: "rules", owners: "rules", rehearsal: "rehearsal", signoff: "signoff", load: "load", evals: "" }[S.view];
+    var st = stepState(), steps = [["sources", "#sources", "Sources"], ["map", "#map/" + S.obj, "Map"], ["rules", "#stages", "Stages & owners"], ["rehearsal", "#rehearsal", "Rehearse"], ["matches", "#matches", "Matches"], ["signoff", "#signoff", "Sign off"], ["load", "#load", "Load"], ["cutover", "#cutover", "Cutover"]];
+    st.sources = "done"; st.matches = D.svc.matches._status === "done" ? "done" : "";
+    var cur = { sources: "sources", map: "map", stages: "rules", owners: "rules", rehearsal: "rehearsal", matches: "matches", signoff: "signoff", load: "load", cutover: "cutover", evals: "", admin: "" }[S.view];
     $("#steps").innerHTML = steps.map(function (s, i) { return '<li><a href="' + s[1] + '" class="' + (cur === s[0] ? "on " : "") + (st[s[0]] || "") + '"><i>' + (st[s[0]] === "done" ? "✓" : st[s[0]] === "blocked" ? "!" : i + 1) + "</i>" + s[2] + "</a></li>"; }).join("") +
-      '<li><a href="#evals" class="' + (S.view === "evals" ? "on" : "") + '"><i>✦</i>Evals</a></li>';
+      '<li class="sep"><a href="#evals" class="' + (S.view === "evals" ? "on" : "") + '"><i>✦</i>Evals</a></li><li><a href="#admin" class="' + (S.view === "admin" ? "on" : "") + '"><i>⚙</i>Admin</a></li>';
     $("#who").innerHTML = ["nina", "omar"].map(function (u) { return '<button data-user="' + u + '" class="' + (S.user === u ? "on" : "") + '" title="' + esc(D.people[u].title) + '">' + esc(D.people[u].name.split(" ")[0]) + " · " + (u === "nina" ? "RevOps" : "Approver") + "</button>"; }).join("");
   }
 
@@ -266,10 +267,11 @@
   /* ------------------------------------------------------------ routing and events */
   function render() {
     var parts = ((location.hash.slice(1) || "map/companies").split("?")[0]).split("/");
-    S.view = ["map", "stages", "owners", "rehearsal", "signoff", "load", "evals"].indexOf(parts[0]) >= 0 ? parts[0] : "map";
+    S.view = ["sources", "map", "stages", "owners", "rehearsal", "matches", "signoff", "load", "cutover", "evals", "admin"].indexOf(parts[0]) >= 0 ? parts[0] : "map";
     if (S.view === "map") { var o = E.ORDER.indexOf(parts[1]) >= 0 ? parts[1] : "companies"; if (o !== S.obj) S.sel = null; S.obj = o; if (parts[2] && render.hash !== location.hash) S.sel = parts[2]; }
     render.hash = location.hash;
     chrome();
+    if (window.FerryOps[S.view]) { $("#view").innerHTML = window.FerryOps[S.view](D); return; }
     ({ map: renderMap, stages: renderRules, owners: renderRules, rehearsal: renderRehearsal, signoff: renderSignoff, load: renderLoad, evals: renderEvals })[S.view]();
   }
   window.addEventListener("hashchange", function () { render(); window.scrollTo(0, 0); });

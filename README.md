@@ -1,6 +1,6 @@
-# Ferry: a Zoho to HubSpot migration you can rehearse and undo
+# Ferry: CRM data migration and cleanup you can rehearse and undo
 
-Ferry moves a CRM from Zoho to HubSpot without losing data. Claude reads the Zoho export and HubSpot's schema and proposes the whole mapping: fields, transforms, picklist values, deal stages and owners. Code then checks every line of it. Types must fit, amounts and dates need the right conversion, every picklist value used in the data needs a valid option, required HubSpot properties must be filled, and no two fields may overwrite each other. Won deals stay won and lost stay lost, and owners match by exact email only. The whole move is then rehearsed record by record, with nothing written. The approver signs off one exact version of the mapping. The load runs in batches with idempotent upserts and a journal. Afterwards it is reconciled against the rehearsal, and any batch can be rolled back.
+Ferry moves a CRM (Zoho, Salesforce or Pipedrive) to HubSpot without losing data. Claude reads the export and HubSpot's schema and proposes the whole mapping: fields, transforms, picklist values, deal stages and owners. Code then checks every line of it. Types must fit, amounts and dates need the right conversion, every picklist value used in the data needs a valid option, required HubSpot properties must be filled, and no two fields may overwrite each other. Won deals stay won and lost stay lost, and owners match by exact email only. The whole move is then rehearsed record by record, with nothing written. The approver signs off one exact version of the mapping. The load runs in batches with idempotent upserts and a journal. Afterwards it is reconciled against the rehearsal, and any batch can be rolled back. Records HubSpot already has are matched instead of doubled, and during cutover the changes made on both sides are carried over, with conflicts decided by a person and new HubSpot records written back to the old CRM.
 
 **Live demo: https://sibrahimpa1.github.io/crm-migration-agent/**
 
@@ -9,7 +9,11 @@ The demo is a made-up company, Brightwater Tools, with a generated Zoho export t
 - apply the suggested fixes, or change the target, transform or picklist values yourself, and watch the checks and the rehearsal update;
 - map stages and owners; as Omar, approve who takes over a departed owner's records;
 - run the rehearsal, fill empty close dates with a default, and download the list of records that would still fail;
-- sign off as Omar, then load: see the retry after a rate limit, a record HubSpot rejects, the reconciliation that catches it, and roll a batch back.
+- sign off as Omar, then load: see the retry after a rate limit, a record HubSpot rejects, the reconciliation that catches it, and roll a batch back;
+- under Sources, see the same records as Zoho, Salesforce and Pipedrive export them, and what Salesforce had already lost;
+- under Matches, see the companies and contacts HubSpot already had, matched by domain and email, and the likely matches a person decided;
+- under Cutover, see the delta after the freeze: a conflict decided, a HubSpot-only edit kept, and records written back to Zoho, one refused;
+- under Admin, see the background jobs and their retries, the error queue, who may do what and the hash-chained audit trail.
 
 ![The mapping canvas: Zoho fields wired to HubSpot properties, with the inspector showing a blocked mapping and its fix](docs/screenshots/mapping.png)
 
@@ -32,7 +36,54 @@ python -m ferry site    # rebuild the live demo
 pip install -r requirements.txt && python -m pytest -q
 ```
 
-Python 3.9+ with the standard library. The tests also use Node.js, to check that the browser's copy of the checks and the rehearsal gives the same answers as Python. No API key is needed: Claude's mapping is recorded in `ferry/recorded.json`. With `FERRY_LIVE=1` and `ANTHROPIC_API_KEY`, `ferry/live.py` asks Claude for the same JSON (schema in `ferry/schema.json`) from the export's fields, sample values and HubSpot's schema. For a real migration, replace the generated export with the Zoho CRM API, and `MockHubSpot` with HubSpot's batch upsert API (see `.env.example`).
+Python 3.9+ with the standard library. The tests also use Node.js, to check that the browser's copy of the checks and the rehearsal gives the same answers as Python. No API key is needed: Claude's mapping is recorded in `ferry/recorded.json`. With `FERRY_LIVE=1` and `ANTHROPIC_API_KEY`, `ferry/live.py` asks Claude for the same JSON (schema in `ferry/schema.json`) from the export's fields, sample values and HubSpot's schema. For a real migration, replace the adapter mocks in `ferry/service.py` with the source's API and HubSpot's batch upsert API; the variables each needs are in `.env.example` and on the Admin page.
+
+## Sources
+
+| Source | API | What Ferry handles |
+|---|---|---|
+| Zoho CRM | v2 records API | Amounts in the user's locale (German ones too), day-first dates, owners by user id |
+| Salesforce | SOQL over Account, Contact, Opportunity | 18-character ids, ISO dates, numbers as numbers; long titles were already cut at 128 characters and malformed emails never saved |
+| Pipedrive | `/organizations`, `/persons`, `/deals` | Emails and phones as lists, custom fields as hashed keys with option ids, numbered stages with won and lost as a status |
+
+Every source is turned into one record shape before the mapping, so the checks, rehearsal and load are the same code for all three. A test moves every record from each source and requires the same HubSpot records; the only differences allowed are the ones the source made itself, and they are listed.
+
+## Records HubSpot already has
+
+Before the load, every company is matched against HubSpot by domain (lower-case, `www.` dropped) and every contact by email. An exact match updates the HubSpot record instead of creating a second one. A likely match (same name and city with another domain, same name at the same company with another address, same name and no email) waits for the Operator or Approver to merge or keep separate, and the load won't start while one is open. A match is applied by stamping the source id on the HubSpot record, so the upsert keyed on that id updates it; fields the source has win, fields only HubSpot has (lifecycle stage, lead status) are kept.
+
+## Cutover
+
+Between the load and switching the old CRM off, both sides change. The delta run converts every source change after the freeze snapshot through the same signed-off mapping and upserts it on the same key. A field changed on both sides is a conflict and waits for the Operator; a field only HubSpot changed is kept. Records created in HubSpot are written back to the source through the mapping run backwards, so calling the cutover off loses nothing; one the source would refuse (no last name) goes to the error queue instead.
+
+## The service
+
+`FERRY_SERVICE=1` runs the migration as a FastAPI service with a SQLite store (`FERRY_DB`), background jobs and roles. Extract, rehearse, match, every load batch, the delta and each write-back are jobs with idempotency keys: the load is a chain of batch jobs keyed by mapping version and batch number, companies first, so a batch retried after a rate limit writes nothing twice. Failures retry with backoff; a job that can't succeed goes to the error queue for the Admin. Every action and every refusal is in a hash-chained audit trail, and logs are structured JSON.
+
+| Role | Edit mapping, run, cut over | Decide matches, roll back | Sign off, approve owners | Error queue, settings | Read |
+|---|---|---|---|---|---|
+| Operator | yes | yes | | | yes |
+| Approver | | yes | yes | | yes |
+| Admin | | | | yes | yes |
+| Viewer | | | | | yes |
+
+| Endpoint | What it does |
+|---|---|
+| `POST /api/extract`, `/api/rehearse`, `/api/matches/run` | Queue the extract, the rehearsal, the matching |
+| `POST /api/mapping/fixes/{label}`, `/api/owners/{id}/approve`, `/api/mapping/sign-off` | Change, approve and sign off the mapping |
+| `POST /api/matches/{record}/{merge,separate}` | Decide a likely match |
+| `POST /api/load`, `/api/batches/{n}/rollback` | Start the load, roll a batch back |
+| `POST /api/cutover/delta`, `/api/cutover/conflicts/{key}/{source,hubspot}` | Run the delta, decide a conflict |
+| `GET /api/state`, `/api/reconcile`, `/api/audit`, `/api/logs`, `/api/health` | State, reconciliation, audit trail, logs |
+| `GET /api/errors`, `POST /api/errors/{job}/{retry,drop}`, `PUT /api/settings/{key}` | Error queue and settings (source, batch size, freeze time, write-back) |
+
+The caller is named in the `X-User` header in the demo; put your SSO in front of it in production.
+
+```bash
+pip install -r requirements.txt
+FERRY_SERVICE=1 uvicorn ferry.api:app --reload
+docker compose up    # the same, on port 8003, data in ./var
+```
 
 ## How it works
 
@@ -42,6 +93,11 @@ Python 3.9+ with the standard library. The tests also use Node.js, to check that
 | Mapping checks | `ferry/mapping.py` | Transforms, type and target checks, picklist coverage, required properties, overwrites, stage meaning, owner matching |
 | Rehearsal | `ferry/rehearse.py` | Every record converted as the load would send it, with problems, merges and missing links |
 | Migration | `ferry/migration.py` | Roles, sign-off on a mapping version, the batch load with retries, the journal, reconciliation and rollback against a mock HubSpot |
+| Sources | `ferry/sources.py` | Zoho, Salesforce and Pipedrive exports in their own shapes, turned into one record shape |
+| Matching | `ferry/matching.py` | Records HubSpot already has: exact and likely matches, survivorship |
+| Cutover | `ferry/cutover.py` | The delta after the freeze, conflicts, HubSpot-only edits, write-back to the source |
+| Service | `ferry/service.py`, `ferry/api.py` | Jobs, retries, error queue, roles, audit trail and the HTTP API |
+| Platform | `ferry/platform/` | Store, jobs, roles, audit chain, structured logs and adapter mocks |
 | Evals | `ferry/evals.py` | Mapping mistakes planted in the recorded output, each of which must be caught, and the guardrails end to end |
 | Browser engine | `web/engine.js` | The checks and rehearsal in the page; `tests/test_parity.py` requires the same results as Python |
 
@@ -58,6 +114,8 @@ Python 3.9+ with the standard library. The tests also use Node.js, to check that
 |---|---|
 | ![Deal stages and record owners, with the approver's decisions](docs/screenshots/stages-owners.png) | ![The rehearsal: every record through the mapping, problems grouped](docs/screenshots/rehearsal.png) |
 | ![Sign-off on an exact mapping version](docs/screenshots/signoff.png) | ![The load in batches with retry, a rejected record and rollback](docs/screenshots/load.png) |
+| ![Sources: Zoho, Salesforce and Pipedrive in one record shape](docs/screenshots/sources.png) | ![Records HubSpot already has, matched and decided](docs/screenshots/matches.png) |
+| ![Cutover: the delta, a conflict and write-back](docs/screenshots/cutover.png) | ![Admin: jobs, roles, integrations and the audit trail](docs/screenshots/admin.png) |
 
 ## License
 
