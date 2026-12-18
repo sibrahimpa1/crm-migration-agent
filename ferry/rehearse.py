@@ -67,13 +67,14 @@ def convert(obj, rec, m):
     return props, probs
 
 
-def rehearse(m):
-    """{obj: [{id, props, problems, status, merged_into?}]} plus totals. Companies first, so links can be checked."""
+def rehearse(m, export=None):
+    """The export defaults to the raw one; the service passes the cleaned export.
+    {obj: [{id, props, problems, status, merged_into?}]} plus totals. Companies first, so links can be checked."""
     out, totals = {}, {}
     ids = {}
     for obj in ORDER:
         rows, by_email = [], {}
-        for rec in EXPORT[M.OBJECTS[obj]]:
+        for rec in (export or EXPORT)[M.OBJECTS[obj]]:
             props, probs = convert(obj, rec, m)
             link = props.get("company_zoho_id")
             if link and link not in ids.get("companies", set()):

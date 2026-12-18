@@ -74,5 +74,36 @@ def run():
     g["rollback_removes_what_it_created"] = not mig.hub.objects["contacts"] and not mig.hub.objects["deals"] and len(mig.hub.objects["companies"]) == 40
     again = mig.load("nina", skip_errors=True)
     g["reload_is_idempotent"] = len(mig.hub.objects["companies"]) == 40 and bool(again)
-    ok = all(p["caught"] for p in planted) and not false and all(g.values())
-    return {"planted": planted, "false_alarms": false, "guards": g, "ok": ok}
+    cl = cleanup_eval()
+    ok = all(p["caught"] for p in planted) and not false and all(g.values()) and cl["ok"]
+    return {"planted": planted, "false_alarms": false, "guards": g, "cleanup": cl, "ok": ok}
+
+
+# Dirty values with the one right fix, and clean values the rules must leave alone.
+CLEANUP_CASES = [
+    ("email_double_at", "Email", {"Email": "anna.berg@@alder.example"}, "anna.berg@alder.example"),
+    ("email_case", "Email", {"Email": " Anna.Berg@Alder.example "}, "anna.berg@alder.example"),
+    ("email_case", "Email", {"Email": "anna.berg@alder.example"}, None),
+    ("phone_e164", "Phone", {"Phone": "+31 6 1234 5678"}, "+31612345678"),
+    ("phone_e164", "Phone", {"Phone": "+44 (0)20 7946 0000"}, "+442079460000"),
+    ("phone_e164", "Phone", {"Phone": "0612345678"}, None),
+    ("phone_e164", "Phone", {"Phone": "+31 10 12"}, None),
+    ("phone_e164", "Phone", {"Phone": "+31612345678"}, None),
+    ("repeated_text", "Title", {"Title": "Buyer. Buyer."}, "Buyer."),
+    ("repeated_text", "Title", {"Title": "Owner, Owner, Owner"}, "Owner"),
+    ("repeated_text", "Title", {"Title": "Director, Operations"}, None),
+    ("repeated_text", "Title", {"Title": "Key account. Key partner."}, None),
+    ("last_name_from_email", "Last_Name", {"Last_Name": "", "First_Name": "Maya", "Email": "maya.costa@harbor.example"}, "Costa"),
+    ("last_name_from_email", "Last_Name", {"Last_Name": "", "First_Name": "Maya", "Email": "m.costa@harbor.example"}, None),
+    ("last_name_from_email", "Last_Name", {"Last_Name": "", "First_Name": "Maya", "Email": "info@harbor.example"}, None),
+    ("last_name_from_email", "Last_Name", {"Last_Name": "Costa", "First_Name": "Maya", "Email": "maya.lind@harbor.example"}, None),
+]
+
+
+def cleanup_eval():
+    from .cleanup import _fix
+    rows = []
+    for rule, field, rec, want in CLEANUP_CASES:
+        got = _fix(rule, field, rec)
+        rows.append({"rule": rule, "value": rec.get(field), "want": want, "got": got, "ok": got == want})
+    return {"cases": rows, "ok": all(r["ok"] for r in rows)}

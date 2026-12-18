@@ -28,9 +28,17 @@ def demo():
     last = mig.batches[-1]["n"]
     mig.rollback("nina", last)
     print(f"Rolled back batch {last}; deals in HubSpot now: {len(mig.hub.objects['deals'])}")
+    from .service import demo_run
+    sn = demo_run().snapshot()
+    v1 = sn["cleanup"]["versions"][0]
+    print(f"\nService run: cleanup v1 changed {len(v1['changes'])} values; contacts with warnings "
+          f"{v1['effect']['contacts']['before']['warn']} -> {v1['effect']['contacts']['after']['warn']}")
+    print("Cutover watch:", ", ".join(f"{d['key']} ({d['kind']}, {d['decided']})" for d in sn["watch"]["drift"]))
+    print("Deliveries:", ", ".join(f"{d['event']} -> {d['to']}" for d in sn["deliveries"]))
     e = evals.run()
     print(f"\nEvals: planted mistakes {'all caught' if all(p['caught'] for p in e['planted']) else 'MISSED'}; "
-          f"false alarms {'none' if not e['false_alarms'] else e['false_alarms']}; guardrails {'hold' if all(e['guards'].values()) else 'FAIL'}")
+          f"false alarms {'none' if not e['false_alarms'] else e['false_alarms']}; guardrails {'hold' if all(e['guards'].values()) else 'FAIL'}; "
+          f"cleanup cases {'all right' if e['cleanup']['ok'] else 'WRONG'}")
     return 0 if e["ok"] else 1
 
 
