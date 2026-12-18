@@ -150,3 +150,49 @@ td.s,.s{color:var(--src)}td.arr{color:var(--dst);font-weight:800}
 #steps a{white-space:nowrap;padding:6px 9px 6px 6px}
 #top{gap:12px}
 @media (max-width:1580px){.route{display:none}}
+
+/* round 2: cleanup, cutover watch, first run */
+.tourb{margin-left:auto}
+.effs{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:16px}
+.eff{background:var(--p1);border-radius:12px;box-shadow:inset 0 0 0 1px var(--line);padding:12px 14px;display:grid;gap:3px}
+.eff b{font:800 18px var(--sans)}.eff b.was{color:var(--faint);text-decoration:line-through;font-weight:600}
+.eff b.k{color:var(--ok)}.eff b.w{color:var(--warn)}.eff b.b{color:var(--bad)}
+.cl{display:grid;grid-template-columns:360px 1fr;gap:16px;margin-top:16px;align-items:start}
+.h2o{font-size:15px;margin:0 0 10px}
+.rule{display:flex;gap:10px;align-items:flex-start;background:var(--p1);border-radius:12px;box-shadow:inset 0 0 0 1px var(--line);padding:11px 13px;margin-bottom:8px;cursor:pointer;font-size:13px}
+.rule.on{box-shadow:inset 0 0 0 1px var(--src);background:linear-gradient(90deg,var(--src-soft),transparent 60%)}
+.rule input{margin-top:3px;accent-color:var(--src)}
+.rh{display:flex;gap:8px;align-items:center;margin-bottom:2px}.rh .cnt{margin-left:auto;background:var(--p3);color:var(--ink2)}
+.ph{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-bottom:10px;border-bottom:1px solid var(--line2)}
+.chg td{vertical-align:top}
+.diff del{display:block;color:#ff9b94;text-decoration:line-through;text-decoration-color:rgba(248,81,73,.6)}
+.diff ins{display:block;color:var(--ok);text-decoration:none}
+.ver{display:flex;gap:10px;align-items:center;padding:7px 0;border-top:1px solid var(--line2);font-size:13px}.ver span:nth-child(2){flex:1;color:var(--ink2)}
+.watch{display:grid;grid-template-columns:1.05fr 1fr;gap:16px;margin-top:16px;align-items:start}
+.lane{list-style:none;margin:10px 0 0;padding:0 0 0 14px;border-left:2px solid var(--line)}
+.ev{position:relative;display:grid;grid-template-columns:92px 1fr;gap:10px;padding:8px 0;font-size:13px}
+.ev:before{content:"";position:absolute;left:-20px;top:13px;width:10px;height:10px;border-radius:50%;background:var(--ok)}
+.ev.dup:before{background:var(--warn)}.ev.bad:before{background:var(--bad)}.ev.silent:before{background:transparent;box-shadow:inset 0 0 0 2px var(--dst)}
+.ev .t{color:var(--faint);font-size:12px}
+.runs{display:grid;gap:8px;margin-top:10px}
+.run{display:grid;grid-template-columns:150px 1fr;gap:2px 12px;padding:9px 12px;border-radius:10px;background:var(--p2);font-size:13px}
+.run .dim{grid-column:2}.run.base{box-shadow:inset 3px 0 0 var(--info)}.run.hit{box-shadow:inset 3px 0 0 var(--bad)}
+.drift{margin-bottom:12px}.drift p{margin:8px 0;color:var(--ink2);font-size:13px}
+.dh{display:flex;gap:10px;align-items:center}
+.vs{display:flex;gap:18px}.vs .lbl{display:block;margin:0}.vs b.src{color:var(--src)}.vs b.dst{color:var(--dst)}
+.dec{margin-top:10px;font-size:13px;color:var(--mute)}
+.slack{border-left:3px solid #4a154b;background:var(--p2);border-radius:0 10px 10px 0;padding:8px 12px;margin-top:10px;font-size:13px}
+.sig{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#coach{position:fixed;right:22px;bottom:22px;width:360px;z-index:60;box-shadow:inset 0 0 0 1px var(--dst),0 18px 50px rgba(0,0,0,.55)}
+#coach p{margin:6px 0 12px;color:var(--ink2);font-size:13.5px}
+#coach .cb{display:flex;gap:8px;justify-content:flex-end}
+.coach-on{outline:2px solid var(--dst);outline-offset:4px;border-radius:12px}
+#help{position:fixed;inset:0;background:rgba(5,8,12,.6);display:grid;place-items:center;z-index:70}
+#help[hidden]{display:none}#help .card{width:420px}
+@media (max-width:1100px){.cl,.watch{grid-template-columns:1fr}.effs{grid-template-columns:1fr}}
+@media (max-width:700px){#coach{left:12px;right:12px;width:auto;bottom:12px}.ev{grid-template-columns:1fr}.run{grid-template-columns:1fr}.run .dim{grid-column:1}}
+#steps{gap:2px;margin-left:4px}#steps a{font-size:12.5px;padding:5px 8px 5px 5px;gap:6px}#steps li.sep{margin-left:4px;padding-left:4px}
+#who button small{display:block;font-size:10.5px;font-weight:600;color:var(--mute);line-height:1.1}
+#who button{line-height:1.2;padding:4px 10px}
+@media (max-width:1500px){#top .route{display:none}}
+@media (max-width:1380px){#steps li.sep a{font-size:0;gap:0}#steps li.sep a i{font-size:11px}}

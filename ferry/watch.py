@@ -18,15 +18,15 @@ from .rehearse import ORDER, convert
 
 # Changes made in the source whose notifications never arrived, and a deletion (no notification at all).
 SILENT = [
-    {"kind": "change", "obj": "companies", "id": "A012", "field": "Phone", "value": "+31104440199", "at": "2026-12-04T10:15", "by": "carla.diaz"},
-    {"kind": "delete", "obj": "deals", "id": "D033", "at": "2026-12-04T11:02", "by": "ben.osei"},
+    {"kind": "change", "obj": "companies", "id": "A012", "field": "Phone", "value": "+31104440199", "at": "2026-12-02T11:40", "by": "carla.diaz"},
+    {"kind": "delete", "obj": "deals", "id": "D033", "at": "2026-12-02T11:52", "by": "ben.osei"},
 ]
 # Notifications the source sends during the parallel run (relayed in one shape for every source).
 EVENTS = [
     {"event_id": "zoho-ntf-70411", "source": "zoho", "obj": "contacts", "id": "C020", "changes": {"Title": "Head of Purchasing"},
-     "at": "2026-12-04T09:40", "by": "anna.kowalski"},
+     "at": "2026-12-02T11:05", "by": "anna.kowalski"},
     {"event_id": "zoho-ntf-70418", "source": "zoho", "obj": "deals", "id": "D014", "changes": {"Stage": "Negotiation/Review"},
-     "at": "2026-12-04T09:52", "by": "ben.osei"},
+     "at": "2026-12-02T11:06", "by": "ben.osei"},
 ]
 
 

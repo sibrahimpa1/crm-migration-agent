@@ -1,6 +1,6 @@
 # Ferry: CRM data migration and cleanup you can rehearse and undo
 
-Ferry moves a CRM (Zoho, Salesforce or Pipedrive) to HubSpot without losing data. Claude reads the export and HubSpot's schema and proposes the whole mapping: fields, transforms, picklist values, deal stages and owners. Code then checks every line of it. Types must fit, amounts and dates need the right conversion, every picklist value used in the data needs a valid option, required HubSpot properties must be filled, and no two fields may overwrite each other. Won deals stay won and lost stay lost, and owners match by exact email only. The whole move is then rehearsed record by record, with nothing written. The approver signs off one exact version of the mapping. The load runs in batches with idempotent upserts and a journal. Afterwards it is reconciled against the rehearsal, and any batch can be rolled back. Records HubSpot already has are matched instead of doubled, and during cutover the changes made on both sides are carried over, with conflicts decided by a person and new HubSpot records written back to the old CRM.
+Ferry moves a CRM (Zoho, Salesforce or Pipedrive) to HubSpot without losing data. Claude reads the export and HubSpot's schema and proposes the whole mapping: fields, transforms, picklist values, deal stages and owners. Code then checks every line of it. Types must fit, amounts and dates need the right conversion, every picklist value used in the data needs a valid option, required HubSpot properties must be filled, and no two fields may overwrite each other. Won deals stay won and lost stay lost, and owners match by exact email only. The whole move is then rehearsed record by record, with nothing written. The approver signs off one exact version of the mapping. The load runs in batches with idempotent upserts and a journal. Afterwards it is reconciled against the rehearsal, and any batch can be rolled back. Records HubSpot already has are matched instead of doubled, and during cutover the changes made on both sides are carried over, with conflicts decided by a person and new HubSpot records written back to the old CRM. Before the move, rules in code clean the export (doubled @ in emails, phones not in E.164, text an old import repeated) from a preview a person applies and can undo. After it, the source's signed change notifications keep HubSpot current, and an hourly parity watch finds what no notification reported (a missed change, a deletion) and alerts once.
 
 **Live demo: https://sibrahimpa1.github.io/crm-migration-agent/**
 
@@ -8,12 +8,16 @@ The demo is a made-up company, Brightwater Tools, with a generated Zoho export t
 - click a field on the mapping canvas to see where it goes, its issues, and real records before and after;
 - apply the suggested fixes, or change the target, transform or picklist values yourself, and watch the checks and the rehearsal update;
 - map stages and owners; as Omar, approve who takes over a departed owner's records;
+- under Clean, pick the cleanup rules, see every value before and after and what it does to the rehearsal, apply the preview as Nina and undo it;
 - run the rehearsal, fill empty close dates with a default, and download the list of records that would still fail;
 - sign off as Omar, then load: see the retry after a rate limit, a record HubSpot rejects, the reconciliation that catches it, and roll a batch back;
 - under Sources, see the same records as Zoho, Salesforce and Pipedrive export them, and what Salesforce had already lost;
 - under Matches, see the companies and contacts HubSpot already had, matched by domain and email, and the likely matches a person decided;
 - under Cutover, see the delta after the freeze: a conflict decided, a HubSpot-only edit kept, and records written back to Zoho, one refused;
-- under Admin, see the background jobs and their retries, the error queue, who may do what and the hash-chained audit trail.
+- under Watch, see the parallel run: signed notifications from Zoho applied once (a redelivery ignored, a forged one refused), the parity runs, two drifts found without a notification and how they were decided, the Slack alerts and the signed webhooks;
+- under Admin, see the background jobs and their retries, the error queue, who may do what, API keys, settings with their allowed ranges and the hash-chained audit trail.
+
+The first visit starts a five-step guided tour (the Tour button replays it); `?` lists the keyboard shortcuts.
 
 ![The mapping canvas: Zoho fields wired to HubSpot properties, with the inspector showing a blocked mapping and its fix](docs/screenshots/mapping.png)
 
@@ -26,6 +30,14 @@ The demo is a made-up company, Brightwater Tools, with a generated Zoho export t
 - **Sign-off on an exact version.** The approver signs a hash of the mapping. Any change withdraws it, so what loads is always what was approved. Records that would fail stop the load until someone acknowledges them, and they are kept as a downloadable list.
 - **A load you can trust.** Companies load first, then contacts and deals, in batches. Upserts are keyed on the Zoho id, so retries after a rate limit never double a record. Every write is journaled.
 - **Reconcile and roll back.** What HubSpot holds is compared, field by field, with what the rehearsal expected; this catches the record HubSpot rejected after a clean rehearsal. Any batch can be rolled back (created records deleted, updated ones restored), but not while later batches link to it.
+
+## Cleanup before the move
+
+Each rule in `ferry/cleanup.py` proposes changes with the record, field, value before and after, and why: a doubled @ in an email, an email with capitals or spaces, a phone that has a country code but isn't in E.164 (a "(0)" trunk zero is dropped), and a description or title an old import repeated. A last name read from a first.last@ email is only *suggested* and is off by default. The preview carries a token, a hash of exactly those changes; applying a stale token is refused, so what was reviewed is what is written. The cleaned export is what the rehearsal and the load read, and the preview shows the rehearsal before and after. A cleanup withdraws an existing sign-off, can be undone (newest first) until the load starts, and is refused after it. `python -m ferry eval` includes planted dirty values with the one right fix and clean values the rules must leave alone.
+
+## Cutover watch
+
+During the parallel run the source posts each change to `POST /api/webhooks/source` with `X-Ferry-Signature: t=<unix time>,v1=<HMAC-SHA256 of "t.body">`. A notification is accepted only with a valid signature, inside five minutes, and once per event id (a redelivery returns the first job); it is applied as a job through the signed-off mapping. Notifications get lost, and a deletion sends none, so the parity watch (`watch.parity`, one job per hour slot) converts every source record through the mapping and compares it with HubSpot. Differences known when the cutover is done (records the load skipped, merged duplicates, HubSpot edits kept on purpose) are the baseline; anything else is drift. Each drift is alerted once, to Slack and as a signed `drift.detected` webhook, and waits for the Operator: sync it, archive the HubSpot record, or accept it into the baseline. `cleanup.applied`, `load.completed` and `conflict.opened` go out the same way.
 
 ## Run it
 
@@ -58,14 +70,14 @@ Between the load and switching the old CRM off, both sides change. The delta run
 
 ## The service
 
-`FERRY_SERVICE=1` runs the migration as a FastAPI service with a SQLite store (`FERRY_DB`), background jobs and roles. Extract, rehearse, match, every load batch, the delta and each write-back are jobs with idempotency keys: the load is a chain of batch jobs keyed by mapping version and batch number, companies first, so a batch retried after a rate limit writes nothing twice. Failures retry with backoff; a job that can't succeed goes to the error queue for the Admin. Every action and every refusal is in a hash-chained audit trail, and logs are structured JSON.
+`FERRY_SERVICE=1` runs the migration as a FastAPI service with a SQLite store (`FERRY_DB`, numbered migrations recorded in `schema_migrations`), background jobs and roles. Every decision (mapping edits, owner approvals, the sign-off, match and conflict decisions) is written to an operations log and replayed on start, so a restart forgets nothing. Extract, rehearse, match, every load batch, the delta and each write-back are jobs with idempotency keys: the load is a chain of batch jobs keyed by mapping version and batch number, companies first, so a batch retried after a rate limit writes nothing twice. Failures retry with backoff; a job that can't succeed goes to the error queue for the Admin. Every action and every refusal is in a hash-chained audit trail, and logs are structured JSON.
 
-| Role | Edit mapping, run, cut over | Decide matches, roll back | Sign off, approve owners | Error queue, settings | Read |
-|---|---|---|---|---|---|
-| Operator | yes | yes | | | yes |
-| Approver | | yes | yes | | yes |
-| Admin | | | | yes | yes |
-| Viewer | | | | | yes |
+| Role | Edit mapping, clean, run, cut over, watch, decide drift | Decide matches, roll back | Sign off, approve owners | Error queue, settings, API keys | Exports | Read |
+|---|---|---|---|---|---|---|
+| Operator | yes | yes | | | yes | yes |
+| Approver | | yes | yes | | yes | yes |
+| Admin | | | | yes | yes | yes |
+| Viewer | | | | | | yes |
 
 | Endpoint | What it does |
 |---|---|
@@ -75,9 +87,13 @@ Between the load and switching the old CRM off, both sides change. The delta run
 | `POST /api/load`, `/api/batches/{n}/rollback` | Start the load, roll a batch back |
 | `POST /api/cutover/delta`, `/api/cutover/conflicts/{key}/{source,hubspot}` | Run the delta, decide a conflict |
 | `GET /api/state`, `/api/reconcile`, `/api/audit`, `/api/logs`, `/api/health` | State, reconciliation, audit trail, logs |
-| `GET /api/errors`, `POST /api/errors/{job}/{retry,drop}`, `PUT /api/settings/{key}` | Error queue and settings (source, batch size, freeze time, write-back) |
+| `GET /api/errors`, `POST /api/errors/{job}/{retry,drop}`, `GET /api/settings`, `PUT /api/settings/{key}` | Error queue and settings, each with its allowed range (batch size 1 to 100, HubSpot's batch limit) |
+| `GET /api/cleanup/preview?rules=`, `POST /api/cleanup/apply`, `/api/cleanup/{n}/undo` | Preview with its token, apply that preview, undo |
+| `POST /api/webhooks/source`, `/api/watch/run`, `/api/watch/drift/{key}/{sync,archive,accept}`, `GET /api/watch` | Signed source notifications, the parity watch, drift decisions |
+| `GET /api/exports/{skip,reconcile,audit,cleanup}.csv`, `GET /api/audit?action=&offset=&limit=`, `GET /api/jobs?status=` | Exports, paged and filtered lists |
+| `GET`, `POST /api/keys`, `DELETE /api/keys/{id}` | API keys (Admin) |
 
-The caller is named in the `X-User` header in the demo; put your SSO in front of it in production.
+Callers send `Authorization: Bearer fry_...`. A key is shown once; only its SHA-256 is stored, it can be revoked, and each key has its own rate limit (a token bucket, `rate_limit_per_minute`, then 429 with Retry-After). `FERRY_BOOTSTRAP_ADMIN_KEY` registers the first Admin key. The `X-User` header is accepted only with `FERRY_TRUST_X_USER=1`, behind your own SSO proxy.
 
 ```bash
 pip install -r requirements.txt
@@ -96,8 +112,10 @@ docker compose up    # the same, on port 8003, data in ./var
 | Sources | `ferry/sources.py` | Zoho, Salesforce and Pipedrive exports in their own shapes, turned into one record shape |
 | Matching | `ferry/matching.py` | Records HubSpot already has: exact and likely matches, survivorship |
 | Cutover | `ferry/cutover.py` | The delta after the freeze, conflicts, HubSpot-only edits, write-back to the source |
+| Cleanup | `ferry/cleanup.py` | Rules that fix the export, the preview token, apply and undo |
+| Watch | `ferry/watch.py` | The source as it is now, the parity diff, the baseline and drift |
 | Service | `ferry/service.py`, `ferry/api.py` | Jobs, retries, error queue, roles, audit trail and the HTTP API |
-| Platform | `ferry/platform/` | Store, jobs, roles, audit chain, structured logs and adapter mocks |
+| Platform | `ferry/platform/` | Store with migrations and the operations log, jobs, roles, API keys, rate limits, signed webhooks, audit chain, structured logs and adapter mocks |
 | Evals | `ferry/evals.py` | Mapping mistakes planted in the recorded output, each of which must be caught, and the guardrails end to end |
 | Browser engine | `web/engine.js` | The checks and rehearsal in the page; `tests/test_parity.py` requires the same results as Python |
 
@@ -106,7 +124,8 @@ docker compose up    # the same, on port 8003, data in ./var
 - **Code decides, Claude drafts.** Claude is good at reading two schemas and proposing a mapping. Whether a mapping loses data, changes meaning or breaks a record is decided by code that runs against every record.
 - **The mapping is the main screen.** People who run migrations think in "this field goes there", so the first view is a canvas of wires between the two systems. A wire turns red where something would break, and the fix sits next to it.
 - **Rehearse before you write.** The dry run uses the same code as the load. A migration problem should show up in the rehearsal, not in the CRM.
-- **Make it undoable.** Every write is keyed and journaled, so a retry is safe and a batch can be taken back.
+- **Make it undoable.** Every write is keyed and journaled, so a retry is safe and a batch can be taken back. A cleanup is a version that can be undone too.
+- **Don't trust the notifications alone.** Change notifications are fast but get lost, and deletions send none, so a slower parity check compares everything and only alerts on what is new.
 
 ## Screenshots
 
@@ -116,6 +135,7 @@ docker compose up    # the same, on port 8003, data in ./var
 | ![Sign-off on an exact mapping version](docs/screenshots/signoff.png) | ![The load in batches with retry, a rejected record and rollback](docs/screenshots/load.png) |
 | ![Sources: Zoho, Salesforce and Pipedrive in one record shape](docs/screenshots/sources.png) | ![Records HubSpot already has, matched and decided](docs/screenshots/matches.png) |
 | ![Cutover: the delta, a conflict and write-back](docs/screenshots/cutover.png) | ![Admin: jobs, roles, integrations and the audit trail](docs/screenshots/admin.png) |
+| ![Clean: rules, every value before and after, and the effect on the rehearsal](docs/screenshots/clean.png) | ![Watch: signed notifications, parity runs and drift decided](docs/screenshots/watch.png) |
 
 ## License
 

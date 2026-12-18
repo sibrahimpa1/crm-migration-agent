@@ -5,7 +5,9 @@ import json
 import re
 from pathlib import Path
 
+from . import cleanup as CL
 from . import evals, fixes
+from . import watch as W
 from .data import COMPANY, EXPORT, HUBSPOT, HUBSPOT_OWNERS, PEOPLE, PIPELINE, ZOHO_FIELDS, ZOHO_OWNERS, ZOHO_STAGES
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -15,12 +17,16 @@ WEB = ROOT / "web"
 def payload():
     return {"company": COMPANY, "people": PEOPLE, "export": EXPORT, "hubspot": HUBSPOT, "pipeline": PIPELINE, "hubOwners": HUBSPOT_OWNERS,
             "zohoFields": ZOHO_FIELDS, "zohoOwners": ZOHO_OWNERS, "zohoStages": ZOHO_STAGES, "recorded": evals.RECORDED,
-            "fixes": [label for label, _ in fixes.ALL], "evals": evals.run(), "svc": svc_payload()}
+            "fixes": [label for label, _ in fixes.ALL], "evals": evals.run(), "svc": svc_payload(),
+            "cleanup": {"rules": CL.RULES, "order": CL.ORDER, "changes": CL.scan(EXPORT), "default": list(CLEAN_RULES)}}
 
 
 HOW = {"zoho": "v2 records API. Amounts come in the user's locale (some had German), dates day-first, owners by user id.",
        "salesforce": "SOQL over Account, Contact and Opportunity. 18-character ids, ISO dates, numbers as numbers, custom fields end in __c.",
        "pipedrive": "/organizations, /persons and /deals. Emails and phones are lists, custom fields are hashed keys with option ids, won and lost are a status."}
+
+
+from .service import CLEAN_RULES  # noqa: E402
 
 
 def svc_payload():
@@ -41,7 +47,9 @@ def svc_payload():
     first = next(j for j in reversed(sn["jobs"]) if j["kind"] == "source.extract")
     sn.update({"sources": src, "match_who": who, "rules": MT.RULES, "c005": svc.hub.objects["contacts"]["C005"],
                "extract_error": "Zoho 429: API credit limit reached, retry later" if first["attempts"] > 1 else "",
-               "logs": [{k: v for k, v in r.items() if k != "ts"} for r in RECENT]})
+               "logs": [{k: v for k, v in r.items() if k != "ts"} for r in RECENT],
+               "audit": svc.audit.entries(limit=1000), "events": W.EVENTS,
+               "silent": W.SILENT})
     return sn
 
 

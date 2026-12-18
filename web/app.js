@@ -35,14 +35,16 @@
   }
 
   /* ------------------------------------------------------------ chrome */
+  var STEPS = [["sources", "#sources", "Sources"], ["map", "#map/companies", "Map"], ["rules", "#stages", "Stages"], ["clean", "#clean", "Clean"], ["rehearsal", "#rehearsal", "Rehearse"], ["matches", "#matches", "Matches"], ["signoff", "#signoff", "Sign off"], ["load", "#load", "Load"], ["cutover", "#cutover", "Cutover"], ["watch", "#watch", "Watch"]];
   function chrome() {
     $("#co").textContent = D.company;
-    var st = stepState(), steps = [["sources", "#sources", "Sources"], ["map", "#map/" + S.obj, "Map"], ["rules", "#stages", "Stages & owners"], ["rehearsal", "#rehearsal", "Rehearse"], ["matches", "#matches", "Matches"], ["signoff", "#signoff", "Sign off"], ["load", "#load", "Load"], ["cutover", "#cutover", "Cutover"]];
+    var st = stepState(), steps = STEPS.map(function (s) { return s[0] === "map" ? ["map", "#map/" + S.obj, "Map"] : s; });
     st.sources = "done"; st.matches = D.svc.matches._status === "done" ? "done" : "";
-    var cur = { sources: "sources", map: "map", stages: "rules", owners: "rules", rehearsal: "rehearsal", matches: "matches", signoff: "signoff", load: "load", cutover: "cutover", evals: "", admin: "" }[S.view];
+    st.clean = S.cleanVersions.some(function (v) { return v.status === "applied"; }) ? "done" : "";
+    var cur = { sources: "sources", clean: "clean", map: "map", stages: "rules", owners: "rules", rehearsal: "rehearsal", matches: "matches", signoff: "signoff", load: "load", cutover: "cutover", watch: "watch", evals: "", admin: "" }[S.view];
     $("#steps").innerHTML = steps.map(function (s, i) { return '<li><a href="' + s[1] + '" class="' + (cur === s[0] ? "on " : "") + (st[s[0]] || "") + '"><i>' + (st[s[0]] === "done" ? "✓" : st[s[0]] === "blocked" ? "!" : i + 1) + "</i>" + s[2] + "</a></li>"; }).join("") +
       '<li class="sep"><a href="#evals" class="' + (S.view === "evals" ? "on" : "") + '"><i>✦</i>Evals</a></li><li><a href="#admin" class="' + (S.view === "admin" ? "on" : "") + '"><i>⚙</i>Admin</a></li>';
-    $("#who").innerHTML = ["nina", "omar"].map(function (u) { return '<button data-user="' + u + '" class="' + (S.user === u ? "on" : "") + '" title="' + esc(D.people[u].title) + '">' + esc(D.people[u].name.split(" ")[0]) + " · " + (u === "nina" ? "RevOps" : "Approver") + "</button>"; }).join("");
+    $("#who").innerHTML = ["nina", "omar"].map(function (u) { return '<button data-user="' + u + '" class="' + (S.user === u ? "on" : "") + '" title="' + esc(D.people[u].title) + '">' + esc(D.people[u].name.split(" ")[0]) + "<small>" + (u === "nina" ? "RevOps" : "Approver") + "</small></button>"; }).join("");
   }
 
   /* ------------------------------------------------------------ mapping canvas */
@@ -255,6 +257,109 @@
     $("#view").innerHTML = h;
   }
 
+  /* ------------------------------------------------------------ cleanup: rules in code, preview token, apply, undo */
+  D.exportRaw = clone(D.export);
+  S.cleanSel = {}; D.cleanup.default.forEach(function (r) { S.cleanSel[r] = true; });
+  S.cleanVersions = []; S.cleanAll = false;
+  function cleanedExport() {
+    var ex = clone(D.exportRaw);
+    S.cleanVersions.forEach(function (v) {
+      if (v.status !== "applied") return;
+      v.changes.forEach(function (c) { ex[c.obj].forEach(function (r) { if (r.id === c.id) r[c.field] = c.after; }); });
+    });
+    return ex;
+  }
+  function pending() {
+    return D.cleanup.changes.filter(function (c) {
+      if (!S.cleanSel[c.rule]) return false;
+      var rec = D.export[c.obj].filter(function (r) { return r.id === c.id; })[0];
+      return rec && (rec[c.field] || "") === c.before;
+    });
+  }
+  function cleanToken(ch) {
+    var s = JSON.stringify(ch.map(function (c) { return [c.rule, c.obj, c.id, c.field, c.before, c.after]; })), h = 5381;
+    for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+    return "cln_" + ("0000000" + h.toString(16)).slice(-8);
+  }
+  function effectOf(ch) {
+    var keep = D.export, ex = clone(D.export);
+    ch.forEach(function (c) { ex[c.obj].forEach(function (r) { if (r.id === c.id) r[c.field] = c.after; }); });
+    D.export = ex; var after = E.rehearse(S.m).totals; D.export = keep;
+    return after;
+  }
+  function renderClean() {
+    var ch = pending(), tok = cleanToken(ch), after = effectOf(ch), before = S.reh.totals, R = D.cleanup.rules, loaded = S.batches.length > 0;
+    var counts = {}; D.cleanup.changes.forEach(function (c) { counts[c.rule] = (counts[c.rule] || 0) + 1; });
+    var eff = E.ORDER.map(function (o) {
+      var b = before[o], a = after[o], arrow = function (x, y, cls) { return x === y ? '<b>' + x + "</b>" : '<b class="was">' + x + '</b> → <b class="' + cls + '">' + y + "</b>"; };
+      return '<div class="eff"><span class="lbl" style="margin:0">' + E.OBJECTS[o] + " → " + o + '</span><div>' + arrow(b.warn, a.warn, a.warn < b.warn ? "k" : "w") + ' <span class="dim">with warnings</span></div><div>' + arrow(b.error, a.error, a.error < b.error ? "k" : "b") + ' <span class="dim">would fail</span></div></div>';
+    }).join("");
+    var rules = D.cleanup.order.map(function (r) {
+      var x = R[r];
+      return '<label class="rule' + (S.cleanSel[r] ? " on" : "") + '"><input type="checkbox" data-crule="' + r + '"' + (S.cleanSel[r] ? " checked" : "") + '><div><div class="rh"><b>' + esc(x.label) + '</b><span class="pl ' + (x.kind === "suggested" ? "w" : x.kind === "format" ? "i" : "k") + '">' + esc(x.kind) + '</span><span class="cnt">' + (counts[r] || 0) + "</span></div><div class=\"dim\">" + esc(x.why) + "</div></div></label>";
+    }).join("");
+    var shown = S.cleanAll ? ch : ch.slice(0, 14);
+    var rows = shown.map(function (c) { return '<tr><td class="mono">' + esc(c.obj.slice(0, -1) + " " + c.id) + '</td><td class="mono dim">' + esc(c.field) + '</td><td class="diff"><del>' + esc(c.before.length > 70 ? c.before.slice(0, 70) + "…" : c.before || "(empty)") + "</del><ins>" + esc(c.after.length > 70 ? c.after.slice(0, 70) + "…" : c.after) + "</ins></td></tr>"; }).join("");
+    var hist = S.cleanVersions.slice().reverse().map(function (v) {
+      var last = S.cleanVersions.filter(function (x) { return x.status === "applied"; }).slice(-1)[0];
+      return '<div class="ver"><span class="mono">v' + v.n + "</span><span>" + v.changes.length + " values · " + esc(v.rules.map(function (r) { return R[r].label.toLowerCase(); }).join(", ")) + " · " + esc(D.people[v.by].name.split(" ")[0]) + "</span>" + (v.status === "applied" ? (last === v && !loaded ? '<button class="btn sm danger" data-cundo="' + v.n + '">Undo</button>' : '<span class="pl k">applied</span>') : '<span class="pl b">undone</span>') + "</div>";
+    }).join("");
+    var h = '<h1>Clean the data before the move</h1><p class="sub">Rules in code read the Zoho export and propose fixes, each with the value before and after. Nothing changes until Nina applies the preview: the preview carries a token for exactly these changes, so what was reviewed is what is written. The rehearsal and the load read the cleaned export, and a cleanup can be undone until the load starts.</p>' +
+      (S.blocks.length ? '<p class="sub" style="font-size:12.5px;color:var(--warn)">The mapping still has ' + S.blocks.length + ' blocking problem' + (S.blocks.length !== 1 ? "s" : "") + ', so these counts include records the mapping breaks. <a href="#map/companies">Fix the mapping</a> to see only what the data does.</p>' : "") +
+      '<div class="effs">' + eff + "</div>" +
+      '<div class="cl"><div class="cl-rules"><h2 class="h2o">Rules</h2>' + rules + '<p class="sub" style="font-size:12.5px">“Suggested” is a guess a person should check: it is off by default.</p></div>' +
+      '<div class="card"><div class="ph"><div><div class="lbl" style="margin-top:0">Preview</div><b>' + ch.length + " change" + (ch.length !== 1 ? "s" : "") + '</b> <span class="mono dim">' + tok + "</span></div>" +
+      (loaded ? '<span class="dim">The load has started; clean in HubSpot now.</span>' : '<button class="btn go" data-act="clean"' + (ch.length ? "" : " disabled") + ">Apply " + ch.length + " changes</button>") + "</div>" +
+      (ch.length ? '<table class="t chg"><thead><tr><th>Record</th><th>Field</th><th>Before → after</th></tr></thead><tbody>' + rows + "</tbody></table>" + (ch.length > shown.length ? '<button class="btn sm" data-act="cleanall" style="margin-top:8px">Show all ' + ch.length + "</button>" : "") : '<div class="empty"><b>Nothing to clean</b>The selected rules find nothing left to fix.</div>') +
+      (hist ? '<div class="lbl">Applied</div>' + hist : "") + "</div></div>";
+    $("#view").innerHTML = h;
+  }
+  function applyClean() {
+    if (!operator()) return toast("Only " + D.people.nina.name + " applies a cleanup. Switch to Nina.");
+    if (S.batches.length) return toast("The load has started; clean the data in HubSpot now.");
+    var ch = pending(); if (!ch.length) return;
+    var v = { n: S.cleanVersions.length + 1, rules: Object.keys(S.cleanSel).filter(function (r) { return S.cleanSel[r]; }), changes: ch, by: S.user, status: "applied", token: cleanToken(ch) };
+    S.cleanVersions.push(v); D.export = cleanedExport();
+    var msg = "Cleanup v" + v.n + " applied: " + ch.length + " values.";
+    if (S.approval) { S.approval = null; msg += " Sign-off withdrawn: the data changed."; }
+    S.log.push({ who: S.user, what: msg }); recompute(); toast(msg); render();
+  }
+  function undoClean(n) {
+    if (!operator()) return toast("Only Nina undoes a cleanup.");
+    S.cleanVersions.forEach(function (v) { if (v.n === n) v.status = "undone"; });
+    D.export = cleanedExport();
+    if (S.approval) S.approval = null;
+    S.log.push({ who: S.user, what: "undid cleanup v" + n }); recompute(); toast("Cleanup v" + n + " undone; the export is back as it was."); render();
+  }
+
+  /* ------------------------------------------------------------ first run and keyboard */
+  var TOUR = [
+    ["#map/companies", "#wb", "1 · The mapping", "Claude proposed every wire from Zoho to HubSpot; code checks each one. Red wires would lose or break data. Click a field to see why and the fix."],
+    ["#clean", ".cl-rules", "2 · Clean first", "Rules in code fix the export before anything moves: doubled @ in emails, phones not in E.164, text an old import repeated. Apply the preview, or undo it."],
+    ["#rehearsal", "#view h1", "3 · Rehearse", "Every record goes through the mapping exactly as the load would send it. Nothing is written."],
+    ["#signoff", "#who", "4 · Sign off as Omar", "Switch to Omar here. He signs one exact version of the mapping; any later change withdraws it."],
+    ["#watch", ".watch", "5 · Watch the cutover", "After the load, Zoho's signed notifications keep HubSpot current, and an hourly parity check catches what no notification told us."]
+  ];
+  function coach(i) {
+    document.querySelectorAll(".coach-on").forEach(function (el) { el.classList.remove("coach-on"); });
+    var box = $("#coach");
+    if (i == null || i >= TOUR.length) { box.hidden = true; try { localStorage.setItem("ferry.tour.v1", "done"); } catch (e) { /* private mode */ } return; }
+    S.tour = i; var t = TOUR[i];
+    if (location.hash.split("?")[0] !== t[0]) location.hash = t[0];
+    setTimeout(function () {
+      var el = document.querySelector(t[1]); if (el) { el.classList.add("coach-on"); el.scrollIntoView({ block: "nearest" }); }
+      box.innerHTML = '<div class="lbl" style="margin:0">' + esc(t[2]) + "</div><p>" + esc(t[3]) + '</p><div class="cb">' + (i ? '<button class="btn sm" data-tour="' + (i - 1) + '">Back</button>' : "") + '<button class="btn sm" data-tour="skip">Skip</button><button class="btn sm go" data-tour="' + (i + 1) + '">' + (i === TOUR.length - 1 ? "Done" : "Next") + "</button></div>";
+      box.hidden = false;
+    }, 60);
+  }
+  var KEYS = [["1–9, 0", "Go to a step: 1 Sources … 0 Watch"], ["j / k", "Next or previous field on the mapping"], ["Esc", "Clear the selection, close this"], ["t", "Start the guided tour"], ["?", "Show these shortcuts"]];
+  function help(show) {
+    var el = $("#help");
+    if (!show) { el.hidden = true; return; }
+    el.innerHTML = '<div class="card"><h2>Keyboard</h2><table class="t">' + KEYS.map(function (k) { return '<tr><td class="mono">' + k[0] + "</td><td>" + k[1] + "</td></tr>"; }).join("") + "</table></div>";
+    el.hidden = false;
+  }
+
   /* ------------------------------------------------------------ evals */
   function renderEvals() {
     var E2 = D.evals, G = { no_sign_off_with_blocks: "No sign-off while the mapping has blocking problems", no_load_without_sign_off: "No load without a sign-off", only_approver_reassigns_owners: "Only the approver reassigns a departed owner’s records", sign_off_when_clean: "Sign-off works once the mapping is clean", edit_withdraws_sign_off: "Any edit withdraws the sign-off", errors_stop_the_load: "Records that would fail stop the load unless acknowledged", retry_after_rate_limit: "A rate limit is retried with the same keys", reconcile_finds_rejected_record: "Reconciliation finds the record HubSpot rejected", duplicates_merged_not_doubled: "Duplicate contacts are merged, never doubled", rollback_respects_links: "A batch can’t be rolled back while later batches link to it", rollback_removes_what_it_created: "Rollback removes exactly what the batches created", reload_is_idempotent: "Loading again doesn’t create duplicates" };
@@ -267,18 +372,20 @@
   /* ------------------------------------------------------------ routing and events */
   function render() {
     var parts = ((location.hash.slice(1) || "map/companies").split("?")[0]).split("/");
-    S.view = ["sources", "map", "stages", "owners", "rehearsal", "matches", "signoff", "load", "cutover", "evals", "admin"].indexOf(parts[0]) >= 0 ? parts[0] : "map";
+    S.view = ["sources", "clean", "map", "stages", "owners", "rehearsal", "matches", "signoff", "load", "cutover", "watch", "evals", "admin"].indexOf(parts[0]) >= 0 ? parts[0] : "map";
     if (S.view === "map") { var o = E.ORDER.indexOf(parts[1]) >= 0 ? parts[1] : "companies"; if (o !== S.obj) S.sel = null; S.obj = o; if (parts[2] && render.hash !== location.hash) S.sel = parts[2]; }
     render.hash = location.hash;
     chrome();
     if (window.FerryOps[S.view]) { $("#view").innerHTML = window.FerryOps[S.view](D); return; }
-    ({ map: renderMap, stages: renderRules, owners: renderRules, rehearsal: renderRehearsal, signoff: renderSignoff, load: renderLoad, evals: renderEvals })[S.view]();
+    ({ clean: renderClean, map: renderMap, stages: renderRules, owners: renderRules, rehearsal: renderRehearsal, signoff: renderSignoff, load: renderLoad, evals: renderEvals })[S.view]();
   }
   window.addEventListener("hashchange", function () { render(); window.scrollTo(0, 0); });
   window.addEventListener("resize", function () { if (S.view === "map") wires(); });
   document.addEventListener("click", function (e) {
-    var t = e.target.closest("[data-user],[data-f],[data-fix],[data-act],[data-approve],[data-rb],[data-fillclose]");
+    var t = e.target.closest("[data-user],[data-f],[data-fix],[data-act],[data-approve],[data-rb],[data-fillclose],[data-tour],[data-cundo]");
     if (!t) return;
+    if (t.dataset.tour) return coach(t.dataset.tour === "skip" ? null : +t.dataset.tour);
+    if (t.dataset.cundo) return undoClean(+t.dataset.cundo);
     if (t.dataset.user) { S.user = t.dataset.user; toast("Now working as " + D.people[S.user].name + ", " + D.people[S.user].title + "."); return render(); }
     if (t.dataset.f) { S.sel = S.sel === t.dataset.f ? null : t.dataset.f; return renderMap(); }
     if (t.dataset.rb) return rollback(+t.dataset.rb);
@@ -311,6 +418,9 @@
       S.approval = { by: "omar", version: version(S.m) }; S.log.push({ who: "omar", what: "signed off mapping " + S.approval.version }); toast("Signed off. The load is unlocked."); return render();
     }
     if (act === "load") return load();
+    if (act === "clean") return applyClean();
+    if (act === "cleanall") { S.cleanAll = true; return renderClean(); }
+    if (act === "tour") return coach(0);
     if (act === "csv") {
       var lines = ["object,zoho_id,problem"];
       E.ORDER.forEach(function (o) { S.reh.objects[o].forEach(function (r) { if (r.status === "error") r.problems.filter(function (p) { return p.level === "error"; }).forEach(function (p) { lines.push(o + "," + r.id + ',"' + p.text.replace(/"/g, '""') + '"'); }); }); });
@@ -320,6 +430,7 @@
   document.addEventListener("change", function (e) {
     var t = e.target;
     if (t.id === "ack") { S.ack = t.checked; return render(); }
+    if (t.dataset.crule) { S.cleanSel[t.dataset.crule] = t.checked; return renderClean(); }
     if (t.id === "tgt") return edit(function (m) {
       var r = rowFor(S.obj, S.sel);
       if (!t.value) { m.fields[S.obj] = m.fields[S.obj].filter(function (x) { return x !== r; }); return; }
@@ -337,7 +448,11 @@
   document.addEventListener("toggle", function (e) { if (e.target.dataset && e.target.dataset.k) S.open[e.target.dataset.k] = e.target.open; }, true);
   document.addEventListener("keydown", function (e) {
     if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
-    if (e.key === "Escape" && S.sel) { S.sel = null; renderMap(); }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "Escape") { help(false); if (!$("#coach").hidden) coach(null); if (S.sel) { S.sel = null; renderMap(); } return; }
+    if (e.key === "?") return help($("#help").hidden);
+    if (e.key === "t") return coach(0);
+    if (/^[0-9]$/.test(e.key)) { var st = STEPS[(+e.key + 9) % 10]; if (st) location.hash = st[1]; return; }
     if (S.view === "map" && (e.key === "j" || e.key === "k")) { var fs = Object.keys(D.zohoFields[E.OBJECTS[S.obj]]), i = fs.indexOf(S.sel); S.sel = fs[Math.max(0, Math.min(fs.length - 1, i + (e.key === "j" ? 1 : -1)))] || fs[0]; renderMap(); }
   });
   // Links can open a state for screenshots: ?prep=fixed (Nina applied the fixes, Omar approved owners), ?prep=signed, ?prep=loaded
@@ -356,5 +471,7 @@
   }
   if (qs.as && D.people[qs.as]) S.user = qs.as;
   render();
+  var seen = null; try { seen = localStorage.getItem("ferry.tour.v1"); } catch (e) { /* private mode */ }
+  if (!seen && !location.hash && !qs.prep) coach(0);
   if (qs.prep === "loaded") { S.ack = true; S.quiet = true; load(); }
 })();

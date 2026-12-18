@@ -3,3 +3,8 @@ services:
     build: .
     ports: ["8003:8000"]
     volumes: ["./var:/app/var"]
+    environment:
+      - FERRY_BOOTSTRAP_ADMIN_KEY
+      - FERRY_SOURCE_WEBHOOK_SECRET
+      - FERRY_WEBHOOK_SECRET
+      - FERRY_TRUST_X_USER
