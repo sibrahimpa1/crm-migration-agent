@@ -2,6 +2,7 @@
 
     POST /api/extract, /api/rehearse, /api/matches/run        background jobs
     POST /api/mapping/fixes/{label}, /api/owners/{zoho}/approve, /api/mapping/sign-off
+    GET  /api/value?side={all|open|won|lost} (every euro from the source to HubSpot, and why the totals differ)
     GET, PATCH /api/mapping (one change, against the version you read), POST /api/formulas/try, GET /api/duplicates
     GET  /api/records/{obj}/{id} (where each value came from), /api/history, POST /api/history/{preview|restore}
     POST /api/matches/{record}/{merge|separate}, /api/load, /api/batches/{n}/rollback
@@ -12,7 +13,7 @@
     GET  /api/errors, POST /api/errors/{job}/{retry|drop}, PUT /api/settings/{key}
     GET  /api/cleanup/preview, POST /api/cleanup/apply, /api/cleanup/{n}/undo
     POST /api/webhooks/source (signed), /api/watch/run, /api/watch/drift/{key}/{sync|archive|accept}
-    GET  /api/watch, /api/exports/{skip|reconcile|audit|cleanup}.csv, /api/jobs, /api/settings, /api/keys
+    GET  /api/watch, /api/exports/{skip|reconcile|value|audit|cleanup}.csv, /api/jobs, /api/settings, /api/keys
 Callers authenticate with an API key (Authorization: Bearer fry_...), rate-limited per key. The
 X-User header is accepted only with FERRY_TRUST_X_USER=1, behind your own SSO proxy. Queued jobs run
 in a background worker inside the same process; on shutdown the job in hand finishes first.
@@ -259,6 +260,10 @@ def make_app(svc=None, work=False):
     def reconcile(who: str = Depends(actor)):
         read(who)
         return svc.reconcile()
+
+    @app.get("/api/value")
+    def value(side: str = "all", who: str = Depends(actor)):
+        return guard(svc.value, who, side)
 
     @app.get("/api/errors")
     def errors(who: str = Depends(actor)):

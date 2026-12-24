@@ -1,10 +1,11 @@
 // node tests/parity.js in.json out.json: the page's own code (web/*.js) on the cases the tests write.
 const fs = require("fs");
-const F = require("../web/formula.js"), E = require("../web/engine.js"), MV = require("../web/move.js");
+const F = require("../web/formula.js"), E = require("../web/engine.js"), MV = require("../web/move.js"), V = require("../web/value.js");
 const [cin, cout] = process.argv.slice(2);
-const { D, mappings = [], formulas = [], edits = [], scenario, export: odd } = JSON.parse(fs.readFileSync(cin, "utf8"));
+const { D, mappings = [], formulas = [], edits = [], scenario, export: odd, values = [] } = JSON.parse(fs.readFileSync(cin, "utf8"));
 E.init(D);
 MV.init(D);
+V.init(D);
 
 const trial = (c) => {
   try { return F.trial(c.src, c.fields, c.spec, c.records); } catch (e) { if (!e.formula) throw e; return { error: e.text, at: e.at }; }
@@ -34,4 +35,5 @@ const play = ({ mapping, decisions, size, clock, steps }) => {
 fs.writeFileSync(cout, JSON.stringify({
   mappings: mappings.map((m) => ({ issues: E.checkMapping(m), rehearsal: E.rehearse(m, odd), version: E.version(m), matches: MV.match(E.rehearse(m, odd), odd || D.export, {}) })),
   formulas: formulas.map(trial), edits: edits.map(edited), scenario: scenario ? play(scenario) : null,
+  values: values.map((c) => { const lines = V.ledger(c.m, c.ex, c.hub, c.events, c.refused); return { lines, bridges: ["all", ...V.SIDES].map((s) => V.bridge(lines, s)), owners: V.owners(lines) }; }),
 }));

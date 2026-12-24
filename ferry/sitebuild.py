@@ -11,12 +11,13 @@ from . import cleanup as CL
 from . import cutover as CU
 from . import evals
 from . import matching as MT
+from . import value as VALUE
 from . import watch as W
 from .data import COMPANY, EXPORT, HUBSPOT, HUBSPOT_OWNERS, PIPELINE, ZOHO_FIELDS, ZOHO_OWNERS, ZOHO_STAGES
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
-UI = ("icons.js", "core.js", "overview.js", "map.js", "rehearse.js", "move.js", "watch.js", "settings.js", "main.js")
+UI = ("icons.js", "core.js", "overview.js", "value.js", "map.js", "rehearse.js", "move.js", "watch.js", "settings.js", "main.js")
 # the mapping corrected, in the words of edits.py, for links that open the demo at a later point
 FIXED = [
     {"do": "value", "obj": "companies", "to": "industry", "value": "Facilities", "option": "OTHER"},
@@ -40,7 +41,7 @@ def move_data():
 def payload():
     return {"move": move_data(), "company": COMPANY, "export": EXPORT, "hubspot": HUBSPOT, "pipeline": PIPELINE, "hubOwners": HUBSPOT_OWNERS,
             "zohoFields": ZOHO_FIELDS, "zohoOwners": ZOHO_OWNERS, "zohoStages": ZOHO_STAGES, "sample": evals.SAMPLE,
-            "fixed": FIXED, "perms": PERMISSIONS, "evals": evals.run(), "svc": svc_payload(),
+            "valueKinds": VALUE.KINDS, "fixed": FIXED, "perms": PERMISSIONS, "evals": evals.run(), "svc": svc_payload(),
             "cleanup": {"rules": CL.RULES, "order": CL.ORDER, "changes": CL.scan(EXPORT), "default": list(CLEAN_RULES)}}
 
 
@@ -67,7 +68,7 @@ def build(out=ROOT / "site" / "index.html"):
     font = "data:font/woff2;base64," + base64.b64encode((WEB / "vendor" / "manrope.woff2").read_bytes()).decode()
     data = json.dumps(payload(), separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
     for key, val in (("/*CSS*/", (WEB / "style.css").read_text().replace("/*FONT*/", font)), ("/*DATA*/", "window.FERRY = " + data + ";"),
-                     ("/*ENGINE*/", "\n".join((WEB / f).read_text() for f in ("formula.js", "engine.js", "move.js"))), ("/*APP*/", "\n".join((WEB / "ui" / f).read_text() for f in UI))):
+                     ("/*ENGINE*/", "\n".join((WEB / f).read_text() for f in ("formula.js", "engine.js", "move.js", "value.js"))), ("/*APP*/", "\n".join((WEB / "ui" / f).read_text() for f in UI))):
         html = html.replace(key, val)
     # only the scripts built in here may run; the page loads nothing and sends nothing
     hashes = " ".join(f"'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'" for s in re.findall(r"<script>(.*?)</script>", html, re.S))

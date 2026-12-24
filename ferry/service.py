@@ -38,6 +38,7 @@ from . import formula as F
 from . import history as HI
 from . import matching as MT
 from . import sources as SRC
+from . import value as V
 from .data import EXPORT, HUBSPOT, HUBSPOT_OWNERS, ZOHO_FIELDS, ZOHO_OWNERS
 from .evals import SAMPLE
 from .mapping import OBJECTS, blocking
@@ -421,6 +422,24 @@ class Service:
         return {"groups": [dict(g, golden={c[0]: gold.get(c[0], {}) for c in g["merged"]}) for g in r["duplicates"]], "rules": DD.RULES,
                 "default": DD.DEFAULT_RULE}
 
+    def _value_lines(self):
+        """Every deal in the source against HubSpot: what it holds once a load stands, what it would get before."""
+        if not self._load_state():
+            return V.ledger(self.mig.m, self.export())
+        run = self.s.get("runs", "load")
+        refused = {f["id"]: "Refused by HubSpot: " + f["error"] for b in self.s.list("batches", status="written") if b["n"] >= run["first"] and b["obj"] == "deals" for f in b["failed"]}
+        return V.ledger(run["mapping"], self.export(), self.hub.objects["deals"], self.s.events("deals"), refused)
+
+    @reading
+    def value(self, who, side="all"):
+        """From the source's deal total to HubSpot's, with the deals behind every step."""
+        self._need(who, "read", "value")
+        if side not in ("all", *V.SIDES):
+            raise ValueError(f"Choose all, {', '.join(V.SIDES)}.")
+        lines = self._value_lines()
+        return dict(V.bridge(lines, side), version=version(self._loaded() if self._load_state() else self.mig.m), loaded=bool(self._load_state()), kinds=V.KINDS,
+                    totals=V.totals(lines), owners=V.owners(lines))
+
     @decision
     def approve_owner(self, who, zoho_owner, hub_owner):
         self._need(who, "owners.approve", f"owner:{zoho_owner}")
@@ -481,7 +500,7 @@ class Service:
             raise ValueError(clash[0])
         a = self.mig.sign_off("omar")
         self.s.op(who, "sign_off", {"version": a["version"]})
-        self._do(who, "mapping.signed_off", f"mapping:{a['version']}")
+        self._do(who, "mapping.signed_off", f"mapping:{a['version']}", {"value": V.totals(self._value_lines())})      # what the approver agreed to
         return a
 
     # ---------------------------------------------------------------- load
@@ -1110,6 +1129,14 @@ class Service:
         elif what == "reconcile":
             head = ["object", "expected", "in_hubspot", "missing", "differ"]
             rows = [[obj, r["expected"], r["in_hubspot"], " ".join(r["missing"]), " ".join(r["differ"])] for obj, r in self.reconcile().items()]
+        elif what == "value":
+            head = ["deal", "name", "source_stage", "source_amount", "hubspot_stage", "hubspot_amount", "difference", "why"]
+            rows = []
+            for x in self._value_lines():
+                a, b = x["from"], x["to"]
+                diff = (b["cents"] if b else 0) - (a["cents"] if a else 0)
+                why = list(dict.fromkeys(V.KINDS[w["kind"]] + (f" ({w['note']})" if w["note"] else "") for w in x["why"]))
+                rows.append([x["id"], x["name"], a["stage"] if a else "", a["cents"] / 100 if a else "", b["stage"] if b else "", b["cents"] / 100 if b else "", diff / 100, "; ".join(why)])
         elif what == "audit":
             head = ["seq", "at", "actor", "role", "action", "target", "detail"]
             rows = [[a["seq"], a["at"], a["actor"], a["role"] or "", a["action"], a["target"] or "", json.dumps(a["detail"], sort_keys=True)]

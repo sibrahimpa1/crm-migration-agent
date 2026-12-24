@@ -12,15 +12,15 @@
   U.shell = function () {
     var s = stops(), u = D.svc.users[S.user], done = 0; while (done < 4 && s[done][5]) done++;
     var link = (v, label, icon, extra) => `<a href="#${v === "map" ? "map/companies" : v}" id="nav-${v}"${S.view === v ? ' aria-current="page"' : ""}>${U.tile(icon)}${label}${extra}</a>`;
-    $("#nav").innerHTML = link("overview", "Overview", "layout-dashboard", "") + s.map((x, i) => link(x[0], x[1], x[2], x[3] ? `<span class="count${x[0] === "map" ? " bad" : ""}" title="${x[3]} ${x[4]}">${x[3]}</span>` : i < done ? `<span class="count good" title="Done">${U.icon("check")}</span>` : "")).join("");
+    $("#nav").innerHTML = link("overview", "Overview", "layout-dashboard", "") + link("value", "Value", "euro", "") + s.map((x, i) => link(x[0], x[1], x[2], x[3] ? `<span class="count${x[0] === "map" ? " bad" : ""}" title="${x[3]} ${x[4]}">${x[3]}</span>` : i < done ? `<span class="count good" title="Done">${U.icon("check")}</span>` : "")).join("");
     $("#mark").innerHTML = U.icon("ship"); $("#trip").innerHTML = `<p>Zoho CRM${U.icon("arrow-right")}HubSpot</p><div class="segs" role="img" aria-label="${done} of 4 steps done">${s.map((x, i) => `<i class="${i < done ? "on" : ""}"></i>`).join("")}</div><small>${done} of 4 steps done</small>`;
     $("#who").innerHTML = `${U.avatar(S.user)}<span><b>${esc(u.name)}</b><small>${esc(u.role)}</small></span>${U.icon("chevrons-up-down")}`; $("#who").setAttribute("aria-label", u.name + ", " + u.role + ". Switch person");
     $("#set").innerHTML = U.icon("settings"); if (S.view === "settings") $("#set").setAttribute("aria-current", "page"); else $("#set").removeAttribute("aria-current");
-    document.title = { overview: "Overview", map: "Map", rehearse: "Rehearse", move: "Move", watch: "Watch", settings: "Settings" }[S.view] + " | Ferry";
+    document.title = { overview: "Overview", value: "Value", map: "Map", rehearse: "Rehearse", move: "Move", watch: "Watch", settings: "Settings" }[S.view] + " | Ferry";
   };
 
   /* ---- the demo at a later point, for links and the demo menu */
-  var fresh = () => { Object.assign(S, { m: U.clone(D.sample), decisions: {}, clean: [], approval: null, accept: false, undo: [], redo: [], sel: null, draft: {}, batch: null }); S.mv.reset(); S.mv.run = null; S.hist.to = null; };
+  var fresh = () => { Object.assign(S, { m: U.clone(D.sample), decisions: {}, clean: [], approval: null, accept: false, undo: [], redo: [], sel: null, draft: {}, batch: null }); S.mv.reset(); S.mv.run = null; S.hist.to = null; S.val.side = "all"; S.val.pick = null; };
   function prep(to) {
     var user = S.user, order = ["start", "fixed", "signed", "loaded", "cutover"], k = order.indexOf(to); fresh(); U.compute();
     if (k >= 1) {

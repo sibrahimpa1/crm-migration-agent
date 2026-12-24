@@ -12,6 +12,7 @@ Ferry moves a CRM (Zoho, Salesforce or Pipedrive) to HubSpot. You map the fields
 - **Formulas.** `IF(EMPTY(Mobile), Phone, E164(Mobile, "31"))`, checked for types and field names, with the result for real records as you type.
 - **Rehearse.** Every record goes through the same conversion the load uses. What would fail, what would be cut and what can be cleaned is one worklist.
 - **Golden records.** One person entered twice becomes one contact. Each property is chosen by a rule (newest, oldest, longest, main record) or picked by hand. Look-alikes wait for a person.
+- **Value.** The deal total before and after, for open, won and lost deals, with a reason and the deals behind every difference: refused, moved to another stage, misread, edited since. What no reason explains is shown as not accounted for.
 - **Move.** The approver signs one exact version of the mapping. The load runs in batches that can be paused and rolled back, then HubSpot is compared with the rehearsal.
 - **Watch.** While both systems are in use, changes are carried over, conflicts wait for a decision, and a comparison finds what no notification reported.
 - **History.** Pick a moment and a selection (objects, owner, records). Ferry shows exactly what would change, keeps what people edited in HubSpot unless you say otherwise, and the result can be undone too.
@@ -21,7 +22,8 @@ Ferry moves a CRM (Zoho, Salesforce or Pipedrive) to HubSpot. You map the fields
 |---|---|
 | ![Zoho fields on one side, HubSpot properties on the other, broken lines where data would be lost](docs/screenshots/map.png) | ![Formula editor with results for real records](docs/screenshots/formula.png) |
 | ![Two contacts merged into one, value by value](docs/screenshots/rehearse.png) | ![Batches crossing from Zoho to HubSpot](docs/screenshots/move.png) |
-| ![Changes on both sides and what needs a decision](docs/screenshots/watch.png) | ![Putting part of HubSpot back to an earlier moment](docs/screenshots/history.png) |
+| ![Deal value flowing from Zoho stages to HubSpot stages, and why the totals differ](docs/screenshots/value.png) | ![Changes on both sides and what needs a decision](docs/screenshots/watch.png) |
+| ![Putting part of HubSpot back to an earlier moment](docs/screenshots/history.png) | |
 
 ## Run it
 
@@ -49,6 +51,7 @@ docker compose up       # the same on 127.0.0.1:8003
 |---|---|
 | Mapping checks, formulas, edits | `ferry/mapping.py`, `ferry/formula.py`, `ferry/edits.py` |
 | Rehearsal, cleaning, merging | `ferry/rehearse.py`, `ferry/cleanup.py`, `ferry/dedupe.py` |
+| Deal value, step by step | `ferry/value.py` |
 | Load, reconciliation, rollback | `ferry/migration.py`, `ferry/matching.py` |
 | Both systems in use | `ferry/cutover.py`, `ferry/watch.py` |
 | Lineage and going back | `ferry/history.py` |
@@ -68,6 +71,7 @@ docker compose up       # the same on 127.0.0.1:8003
 - The CRMs are mocked. A real migration needs adapters for the source's API and HubSpot's batch API in place of the mocks in `ferry/service.py`.
 - The mapping in the demo is a sample written by hand, with mistakes left in on purpose. `ferry/live.py` can ask Claude for one (`FERRY_LIVE=1` and an API key); that path has no test against the real API.
 - One process per migration, on SQLite.
+- Value assumes one currency.
 - Companies, contacts and deals only. Notes, activities, attachments and custom objects are not moved.
 - The demo page keeps nothing. Reloading starts over.
 
