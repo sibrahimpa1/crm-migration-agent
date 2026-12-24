@@ -11,8 +11,6 @@ old CRM until the freeze and in HubSpot after the load, so both sides change.
 """
 from __future__ import annotations
 
-import copy
-
 from .data import EXPORT, HUBSPOT, ZOHO_OWNERS
 from .mapping import OBJECTS
 from .rehearse import convert
@@ -39,32 +37,31 @@ HUB_CREATED = [
 REQUIRED = {"Accounts": ["Account_Name"], "Contacts": ["Last_Name"], "Deals": ["Deal_Name", "Stage"]}
 
 
-def _rec(obj, zid):
-    return next(r for r in EXPORT[OBJECTS[obj]] if r["id"] == zid)
+def targets(m, obj, field):
+    """Every HubSpot property that reads this source field."""
+    return [r["to"] for r in m["fields"][obj] if r["from"] == field and r["to"] in HUBSPOT[obj]]
 
 
-def _target(m, obj, field):
-    return next((r["to"] for r in m["fields"][obj] if r["from"] == field), None)
-
-
-def plan(m, changes=CHANGES, new=NEW, hub_edits=HUB_EDITS, hub_created=HUB_CREATED, decisions=None):
+def plan(m, changes=CHANGES, new=NEW, hub_edits=HUB_EDITS, hub_created=HUB_CREATED, decisions=None, export=None):
     """What the delta run will do: updates, creates, conflicts (with any decision), HubSpot-only edits
     kept, and records to write back to the source."""
     decisions = decisions or {}
     edited = {(e["obj"], e["id"], e["prop"]): e for e in hub_edits}
     items, touched = [], set()
+    now = {(o, r["id"]): dict(r) for o, k in OBJECTS.items() for r in (export or EXPORT)[k]}
     for c in changes:
-        rec = dict(_rec(c["obj"], c["id"]), **{c["field"]: c["value"]})
-        props, probs = convert(c["obj"], rec, m)
-        t = _target(m, c["obj"], c["field"])
-        e = edited.get((c["obj"], c["id"], t))
-        key = f"{c['obj']}:{c['id']}:{t}"
-        if e and e["value"] != props.get(t):
-            touched.add((c["obj"], c["id"], t))
-            items.append({"kind": "conflict", "key": key, "obj": c["obj"], "id": c["id"], "prop": t, "source": props.get(t), "hubspot": e["value"],
-                          "source_by": c["by"], "source_at": c["at"], "hub_by": e["by"], "hub_at": e["at"], "keep": decisions.get(key), "props": props})
-        else:
-            items.append({"kind": "update", "key": key, "obj": c["obj"], "id": c["id"], "prop": t, "value": props.get(t), "by": c["by"], "at": c["at"], "props": props})
+        now[(c["obj"], c["id"])][c["field"]] = c["value"]
+        props, probs = convert(c["obj"], now[(c["obj"], c["id"])], m)
+        for t in targets(m, c["obj"], c["field"]):
+            e = edited.get((c["obj"], c["id"], t))
+            key = f"{c['obj']}:{c['id']}:{t}"
+            if e and e["value"] != props.get(t):
+                touched.add((c["obj"], c["id"], t))
+                items.append({"kind": "conflict", "key": key, "obj": c["obj"], "id": c["id"], "prop": t, "source": props.get(t), "hubspot": e["value"],
+                              "source_by": c["by"], "source_at": c["at"], "hub_by": e["by"], "hub_at": e["at"], "keep": decisions.get(key)})
+            else:      # only the changed property is written: the rest of the record may have been edited in HubSpot
+                items.append({"kind": "update", "key": key, "obj": c["obj"], "id": c["id"], "prop": t, "value": props.get(t), "by": c["by"], "at": c["at"],
+                              "values": {t: props.get(t)}})
     for n in new:
         props, probs = convert(n["obj"], n["record"], m)
         items.append({"kind": "create", "key": f"{n['obj']}:{n['record']['id']}", "obj": n["obj"], "id": n["record"]["id"], "by": n["by"], "at": n["at"],
@@ -114,13 +111,3 @@ def to_source(obj, props, m):
 
 def refused(item):
     return any("can't be written back" in p for p in item.get("problems", []))
-
-
-def apply_hub_edits(hub, hub_edits=HUB_EDITS):
-    for e in hub_edits:
-        if e["id"] in hub.objects[e["obj"]]:
-            hub.objects[e["obj"]][e["id"]] = dict(hub.objects[e["obj"]][e["id"]], **{e["prop"]: e["value"]})
-
-
-def snapshot_copy(hub):
-    return copy.deepcopy(hub.objects)

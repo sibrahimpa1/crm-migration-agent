@@ -70,7 +70,7 @@ Between the load and switching the old CRM off, both sides change. The delta run
 
 ## The service
 
-`FERRY_SERVICE=1` runs the migration as a FastAPI service with a SQLite store (`FERRY_DB`, numbered migrations recorded in `schema_migrations`), background jobs and roles. Every decision (mapping edits, owner approvals, the sign-off, match and conflict decisions) is written to an operations log and replayed on start, so a restart forgets nothing. Extract, rehearse, match, every load batch, the delta and each write-back are jobs with idempotency keys: the load is a chain of batch jobs keyed by mapping version and batch number, companies first, so a batch retried after a rate limit writes nothing twice. Failures retry with backoff; a job that can't succeed goes to the error queue for the Admin. Every action and every refusal is in a hash-chained audit trail, and logs are structured JSON.
+`FERRY_SERVICE=1` runs the migration as a FastAPI service with a SQLite store (`FERRY_DB`, numbered migrations recorded in `schema_migrations`), background jobs and roles. Every decision (mapping edits, owner approvals, the sign-off, match and conflict decisions) is written to an operations log and replayed on start, and every write to HubSpot is journaled with the value before it, so a restart forgets nothing and a batch can still be rolled back. A job holds a lease: if the process dies in the middle, the job is taken again, and a batch that was written but not yet journaled still knows which records it created. Run one process per migration. Extract, rehearse, match, every load batch, the delta and each write-back are jobs with idempotency keys: the load is a chain of batch jobs keyed by mapping version and batch number, companies first, so a batch retried after a rate limit writes nothing twice. Failures retry with backoff; a job that can't succeed goes to the error queue for the Admin. Every action and every refusal is in a hash-chained audit trail, and logs are structured JSON.
 
 | Role | Edit mapping, clean, run, cut over, watch, decide drift | Decide matches, roll back | Sign off, approve owners | Error queue, settings, API keys | Exports | Read |
 |---|---|---|---|---|---|---|
@@ -84,21 +84,22 @@ Between the load and switching the old CRM off, both sides change. The delta run
 | `POST /api/extract`, `/api/rehearse`, `/api/matches/run` | Queue the extract, the rehearsal, the matching |
 | `POST /api/mapping/fixes/{label}`, `/api/owners/{id}/approve`, `/api/mapping/sign-off` | Change, approve and sign off the mapping |
 | `POST /api/matches/{record}/{merge,separate}` | Decide a likely match |
-| `POST /api/load`, `/api/batches/{n}/rollback` | Start the load, roll a batch back |
+| `POST /api/load`, `/api/load/{pause,resume}`, `/api/batches/{n}/rollback` | Start, pause and resume the load, roll a batch back |
 | `POST /api/cutover/delta`, `/api/cutover/conflicts/{key}/{source,hubspot}` | Run the delta, decide a conflict |
-| `GET /api/state`, `/api/reconcile`, `/api/audit`, `/api/logs`, `/api/health` | State, reconciliation, audit trail, logs |
+| `GET /api/state`, `/api/reconcile`, `/api/audit`, `/api/logs`, `/api/status` | State, reconciliation, audit trail, logs, jobs and integrations |
+| `GET /api/live`, `/api/ready`, `/api/health` | Without a key: the process answers, it can take work, the schema version |
 | `GET /api/errors`, `POST /api/errors/{job}/{retry,drop}`, `GET /api/settings`, `PUT /api/settings/{key}` | Error queue and settings, each with its allowed range (batch size 1 to 100, HubSpot's batch limit) |
 | `GET /api/cleanup/preview?rules=`, `POST /api/cleanup/apply`, `/api/cleanup/{n}/undo` | Preview with its token, apply that preview, undo |
 | `POST /api/webhooks/source`, `/api/watch/run`, `/api/watch/drift/{key}/{sync,archive,accept}`, `GET /api/watch` | Signed source notifications, the parity watch, drift decisions |
 | `GET /api/exports/{skip,reconcile,audit,cleanup}.csv`, `GET /api/audit?action=&offset=&limit=`, `GET /api/jobs?status=` | Exports, paged and filtered lists |
 | `GET`, `POST /api/keys`, `DELETE /api/keys/{id}` | API keys (Admin) |
 
-Callers send `Authorization: Bearer fry_...`. A key is shown once; only its SHA-256 is stored, it can be revoked, and each key has its own rate limit (a token bucket, `rate_limit_per_minute`, then 429 with Retry-After). `FERRY_BOOTSTRAP_ADMIN_KEY` registers the first Admin key. The `X-User` header is accepted only with `FERRY_TRUST_X_USER=1`, behind your own SSO proxy.
+Callers send `Authorization: Bearer fry_...`. A key is shown once; only its SHA-256 is stored, it can be revoked, and each key has its own rate limit (a token bucket, `rate_limit_per_minute`, then 429 with Retry-After). `FERRY_BOOTSTRAP_ADMIN_KEY` registers the first Admin key. The `X-User` header is accepted only with `FERRY_TRUST_X_USER=1`, behind your own SSO proxy. Outbound webhooks are signed only when `FERRY_WEBHOOK_SECRET` is set and posted only with `FERRY_WEBHOOK_LIVE=1`; the host must resolve to public addresses, the connection goes to the address that was checked, and redirects are refused. Exports are written so that a spreadsheet can't run a cell as a formula.
 
 ```bash
 pip install -r requirements.txt
 FERRY_SERVICE=1 uvicorn ferry.api:app --reload
-docker compose up    # the same, on port 8003, data in ./var
+docker compose up    # the same, on 127.0.0.1:8003, not as root, on a read-only file system
 ```
 
 ## How it works

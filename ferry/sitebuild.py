@@ -1,6 +1,8 @@
 """Builds site/index.html. The export, schema, recorded mapping and evals come from the
 same Python the tests run; web/engine.js re-checks and re-rehearses edits in the page and
 tests/test_parity.py keeps it identical to the Python."""
+import base64
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -59,6 +61,9 @@ def build(out=ROOT / "site" / "index.html"):
     for key, val in (("/*CSS*/", (WEB / "style.css").read_text()), ("/*DATA*/", "window.FERRY = " + data + ";"),
                      ("/*ENGINE*/", (WEB / "engine.js").read_text()), ("/*APP*/", (WEB / "app.js").read_text()), ("/*OPS*/", (WEB / "ops.js").read_text())):
         html = html.replace(key, val)
+    # only the scripts built in here may run; the page loads nothing and sends nothing
+    hashes = " ".join(f"'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'" for s in re.findall(r"<script>(.*?)</script>", html, re.S))
+    html = html.replace("/*CSP*/", f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'", 1)
     assert not re.search(r"<script[^>]+src=|<link[^>]+href=\"http", html), "the demo page must be self-contained"
     Path(out).parent.mkdir(exist_ok=True)
     Path(out).write_text(html)

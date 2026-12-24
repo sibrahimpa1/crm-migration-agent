@@ -4,14 +4,19 @@
     POST /api/mapping/fixes/{label}, /api/owners/{zoho}/approve, /api/mapping/sign-off
     POST /api/matches/{record}/{merge|separate}, /api/load, /api/batches/{n}/rollback
     POST /api/cutover/delta, /api/cutover/conflicts/{key}/{source|hubspot}
-    GET  /api/state, /api/reconcile, /api/audit, /api/logs, /api/health
+    POST /api/load/{pause|resume}
+    GET  /api/state, /api/reconcile, /api/audit, /api/logs
+    GET  /api/live (the process answers), /api/ready (the store answers and the worker runs), /api/health
     GET  /api/errors, POST /api/errors/{job}/{retry|drop}, PUT /api/settings/{key}
     GET  /api/cleanup/preview, POST /api/cleanup/apply, /api/cleanup/{n}/undo
     POST /api/webhooks/source (signed), /api/watch/run, /api/watch/drift/{key}/{sync|archive|accept}
     GET  /api/watch, /api/exports/{skip|reconcile|audit|cleanup}.csv, /api/jobs, /api/settings, /api/keys
 Callers authenticate with an API key (Authorization: Bearer fry_...), rate-limited per key. The
-X-User header is accepted only with FERRY_TRUST_X_USER=1, behind your own SSO proxy.
+X-User header is accepted only with FERRY_TRUST_X_USER=1, behind your own SSO proxy. Queued jobs run
+in a background worker inside the same process; on shutdown the job in hand finishes first.
 """
+import contextlib
+import logging
 import os
 
 try:
@@ -22,16 +27,72 @@ except ImportError:
 
 from .migration import MigrationError
 from .platform.auth import Forbidden
-from .platform.jobs import Permanent
+from .platform.jobs import Permanent, Worker
+from .platform.store import SCHEMA_VERSION
 from .platform.webhooks import BadSignature
-from .service import Service
+from .service import MAX_NOTIFICATION, Service
+
+log = logging.getLogger("api")
+MAX_BODY = MAX_NOTIFICATION
+SECURITY_HEADERS = [(b"x-content-type-options", b"nosniff"), (b"cache-control", b"no-store"), (b"referrer-policy", b"no-referrer"),
+                    (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'"), (b"x-frame-options", b"DENY")]
 
 
-def make_app(svc=None):
+class Edge:
+    """Outermost layer: refuses a body over the limit before it is read into memory (also one that
+    lies about its length or sends none), and puts the security headers on every answer."""
+
+    def __init__(self, app, max_body=MAX_BODY):
+        self.app, self.max_body = app, max_body
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        async def out(message):
+            if message["type"] == "http.response.start":
+                message = dict(message, headers=list(message.get("headers", [])) + SECURITY_HEADERS)
+            await send(message)
+
+        body, more = b"", True
+        length = dict(scope["headers"]).get(b"content-length", b"0")
+        too_big = not length.isdigit() or int(length) > self.max_body
+        while more and not too_big:
+            m = await receive()
+            if m["type"] == "http.disconnect":
+                return
+            body, more = body + m.get("body", b""), m.get("more_body", False)
+            too_big = len(body) > self.max_body
+        if too_big:
+            return await JSONResponse({"detail": "The request body is too large."}, status_code=413)(scope, receive, out)
+        sent = False
+
+        async def replay():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay, out)
+
+
+def make_app(svc=None, work=False):
     from .platform.logs import RECENT
 
     svc = svc or Service()
-    app = FastAPI(title="Ferry API", version="2.0")
+    worker = Worker(svc.jobs) if work else None
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_):
+        if worker:
+            worker.start()
+        yield
+        if worker and not worker.stop():
+            log.warning("the worker was still busy at shutdown; its job is taken again after the lease")
+
+    app = FastAPI(title="Ferry API", version="3.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(Edge)
 
     class TooMany(Exception):
         def __init__(self, after):
@@ -41,16 +102,26 @@ def make_app(svc=None):
     def too_many(request, e):
         return JSONResponse({"detail": "Rate limit reached for this key."}, status_code=429, headers={"Retry-After": str(e.after)})
 
-    def actor(authorization: str = Header(default=""), x_user: str = Header(default="")):
+    @app.exception_handler(Exception)
+    def broken(request, e):
+        log.error("unhandled", extra={"ctx": {"path": request.url.path, "error": type(e).__name__}})
+        return JSONResponse({"detail": "Something went wrong on our side."}, status_code=500)
+
+    def spend(caller):
+        ok, after = svc.limiter.take(caller)
+        if not ok:
+            raise TooMany(after)
+
+    def actor(request: Request, authorization: str = Header(default=""), x_user: str = Header(default="")):
         if authorization.startswith("Bearer "):
             k = svc.keys.resolve(authorization[7:].strip())
             if not k:
+                spend("unknown:" + (request.client.host if request.client else ""))    # guessing is limited too
                 raise HTTPException(401, "Unknown or revoked API key.")
-            ok, after = svc.limiter.take(k["key_id"])
-            if not ok:
-                raise TooMany(after)
+            spend(k["key_id"])
             return k["user"]
         if x_user and os.environ.get("FERRY_TRUST_X_USER") == "1":
+            spend("user:" + x_user[:80])
             return x_user
         raise HTTPException(401, "Send Authorization: Bearer <API key>.")
 
@@ -67,10 +138,24 @@ def make_app(svc=None):
     def read(who):
         guard(svc.roles.require, who, "read")
 
+    @app.get("/api/live")
+    def live():
+        return {"ok": True}
+
+    @app.get("/api/ready")
+    def ready():
+        ok = svc.s.schema_version() == SCHEMA_VERSION and (worker is None or worker.is_alive())
+        return JSONResponse({"ok": ok}, status_code=200 if ok else 503)
+
     @app.get("/api/health")
     def health():
-        return {"ok": True, "jobs": svc.jobs.counts(), "audit": svc.audit.verify(), "source": svc.s.setting("source"),
-                "schema_version": svc.s.schema_version(), "integrations": svc.integrations()}
+        return {"ok": True, "schema_version": svc.s.schema_version()}
+
+    @app.get("/api/status")
+    def status(who: str = Depends(actor)):
+        read(who)
+        return {"jobs": svc.jobs.counts(), "audit": svc.audit.verify(), "source": svc.s.setting("source"), "integrations": svc.integrations(),
+                "worker": worker.is_alive() if worker else None}
 
     @app.post("/api/extract")
     def extract(who: str = Depends(actor)):
@@ -87,7 +172,7 @@ def make_app(svc=None):
 
     @app.post("/api/owners/{zoho_owner}/approve")
     def owner(zoho_owner: str, body: dict = Body(...), who: str = Depends(actor)):
-        guard(svc.approve_owner, who, zoho_owner, body["hubspot_owner"])
+        guard(svc.approve_owner, who, zoho_owner, body.get("hubspot_owner"))
         return {"ok": True}
 
     @app.post("/api/mapping/sign-off")
@@ -107,6 +192,12 @@ def make_app(svc=None):
     def load(body: dict = Body(default={}), who: str = Depends(actor)):
         return guard(svc.start_load, who, bool(body.get("acknowledge_errors")))
 
+    @app.post("/api/load/{what}")
+    def hold(what: str, who: str = Depends(actor)):
+        if what not in ("pause", "resume"):
+            raise HTTPException(404, "Not found.")
+        return guard(svc.pause_load if what == "pause" else svc.resume_load, who) or {"ok": True}
+
     @app.post("/api/batches/{n}/rollback")
     def rollback(n: int, who: str = Depends(actor)):
         guard(svc.rollback, who, n)
@@ -123,7 +214,10 @@ def make_app(svc=None):
     @app.get("/api/state")
     def state(who: str = Depends(actor)):
         read(who)
-        return svc.snapshot()
+        out = svc.snapshot()
+        if not svc.roles.can(who, "keys.manage"):
+            out.pop("keys")          # the same rule as GET /api/keys
+        return out
 
     @app.get("/api/reconcile")
     def reconcile(who: str = Depends(actor)):
@@ -199,7 +293,9 @@ def make_app(svc=None):
 
     @app.get("/api/exports/{what}.csv")
     def export(what: str, who: str = Depends(actor)):
-        return PlainTextResponse(guard(svc.export_csv, who, what), media_type="text/csv")
+        name = {"skip": "skipped-records"}.get(what, what)
+        return PlainTextResponse(guard(svc.export_csv, who, what), media_type="text/csv",
+                                 headers={"Content-Disposition": f'attachment; filename="{name}.csv"'} if name.isalnum() or name == "skipped-records" else {})
 
     @app.get("/api/jobs")
     def jobs(status: str = "", offset: int = 0, limit: int = 50, who: str = Depends(actor)):
@@ -227,7 +323,7 @@ def make_app(svc=None):
         return {"ok": True}
 
     @app.post("/api/worker/run")
-    def worker(who: str = Depends(actor)):
+    def run_jobs(who: str = Depends(actor)):
         guard(svc.roles.require, who, "errors.manage")
         return svc.jobs.run_due()
 
@@ -235,16 +331,18 @@ def make_app(svc=None):
 
 
 def _service():
+    from .platform import outbound
     from .platform.logs import setup
     from .platform.store import Store
-    setup()
-    os.makedirs("var", exist_ok=True)
+    import sys
+    setup(stream=sys.stderr)
     svc = Service(Store(os.environ.get("FERRY_DB", "var/ferry.db")), source_secret=os.environ.get("FERRY_SOURCE_WEBHOOK_SECRET") or None,
-                  out_secret=os.environ.get("FERRY_WEBHOOK_SECRET", "whsec_out_demo"))
+                  out_secret=os.environ.get("FERRY_WEBHOOK_SECRET") or None,
+                  post=outbound.post if os.environ.get("FERRY_WEBHOOK_LIVE") == "1" else None)
     boot = os.environ.get("FERRY_BOOTSTRAP_ADMIN_KEY")
     if boot:
         svc.keys.issue("lin", "bootstrap", actor="system", token=boot)
-    return make_app(svc)
+    return make_app(svc, work=os.environ.get("FERRY_WORKER", "1") == "1")
 
 
 app = _service() if FastAPI and os.environ.get("FERRY_SERVICE") == "1" else None

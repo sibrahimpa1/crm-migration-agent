@@ -9,7 +9,7 @@
   var S = { user: "nina", m: clone(D.recorded), view: "map", obj: "companies", sel: null, approval: null, log: [], ack: false,
             hub: { companies: {}, contacts: {}, deals: {} }, calls: 0, limitOn: 3, reject: { C037: 1 }, batches: [], loading: false, open: {} };
   var $ = function (s) { return document.querySelector(s); };
-  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); };
   var LBL = { block: "Blocks", warn: "Warning", info: "Note", error: "Fails" };
   function toast(t) { var el = $("#toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(function () { el.classList.remove("show"); }, 2800); }
   function recompute() { S.iss = E.checkMapping(S.m); S.reh = E.rehearse(S.m); S.blocks = E.blocking(S.iss); }

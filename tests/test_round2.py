@@ -40,9 +40,9 @@ def ready(path=":memory:", clock=None):
 def test_migrations_run_once_and_are_recorded(tmp_path):
     p = str(tmp_path / "f.db")
     s = Store(p)
-    assert s.schema_version() == SCHEMA_VERSION == 4
+    assert s.schema_version() == SCHEMA_VERSION == 5
     assert Store(p).migrate() == []
-    assert [r[0] for r in s.x("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4]
+    assert [r[0] for r in s.x("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5]
 
 
 def test_keys_are_hashed_revocable_and_need_admin(svc):
@@ -251,7 +251,7 @@ def test_api_needs_a_key(api):
     assert c.get("/api/state", headers={"X-User": "nina"}).status_code == 401
     assert c.get("/api/state", headers=H("fry_unknown_key_1234567")).status_code == 401
     assert c.get("/api/state", headers=H(keys["sara"])).status_code == 200
-    assert c.get("/api/health").json()["schema_version"] == 4
+    assert c.get("/api/health").json()["schema_version"] == 5
 
 
 def test_api_roles_and_rate_limit(api):

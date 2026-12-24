@@ -16,29 +16,42 @@ EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[a-z]{2,}$", re.I)
 
 
 # ---------------------------------------------------------------- transforms
+GROUPED_DE = re.compile(r"[0-9]{1,3}(\.[0-9]{3})+(,[0-9]{1,2})?|[0-9]+,[0-9]{1,2}")   # 1.234.567,50 or 9,5
+GROUPED_EN = re.compile(r"[0-9]{1,3}(,[0-9]{3})+(\.[0-9]{1,2})?")                 # 1,234,567.50
+PLAIN = re.compile(r"[0-9]+(\.[0-9]+)?|\.[0-9]+")
+MONTH_DAYS = (31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+
+
 def money(v):
-    """'€12.000,00' (German locale) or '12000.00' -> 12000.0; None if it can't be read."""
-    s = (v or "").strip().replace("€", "").replace(" ", "")
-    if not s:
-        return None
-    if re.fullmatch(r"\d{1,3}(\.\d{3})*(,\d{1,2})?", s):
+    """'€12.000,00' (German locale), '1,234.50' or '12000.00' -> a number; None if it can't be read.
+    A minus sign in front or behind and accounting brackets all mean a negative amount."""
+    s = re.sub(r"[€\s]", "", str(v or ""))
+    neg = False
+    if s.startswith("(") and s.endswith(")"):
+        neg, s = True, s[1:-1]
+    elif s.startswith("-") or s.endswith("-"):
+        neg, s = True, s[1:] if s.startswith("-") else s[:-1]
+    if GROUPED_DE.fullmatch(s):
         s = s.replace(".", "").replace(",", ".")
-    elif re.fullmatch(r"\d+(,\d{1,2})", s):
-        s = s.replace(",", ".")
-    try:
-        return round(float(s.replace(",", "")), 2)
-    except ValueError:
+    elif GROUPED_EN.fullmatch(s):
+        s = s.replace(",", "")
+    elif not PLAIN.fullmatch(s):
         return None
+    n = round(float(s), 2)
+    return -n if neg and n else n
+
+
+def real_date(y, mo, d):
+    leap = y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+    return y >= 1 and 1 <= mo <= 12 and 1 <= d <= (28 if mo == 2 and not leap else MONTH_DAYS[mo - 1])
 
 
 def date_dmy(v):
-    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", (v or "").strip())
+    m = re.fullmatch(r"([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})", (v or "").strip())
     if not m:
         return None
     d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    if not (1 <= mo <= 12 and 1 <= d <= 31):
-        return None
-    return f"{y:04d}-{mo:02d}-{d:02d}"
+    return f"{y:04d}-{mo:02d}-{d:02d}" if real_date(y, mo, d) else None
 
 
 def domain_from_url(v):

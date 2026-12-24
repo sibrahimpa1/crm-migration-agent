@@ -1,6 +1,7 @@
 """SQLite store. Numbered migrations, each applied once and recorded in schema_migrations; the
 same SQL runs on Postgres with the types noted in schema comments. Records are JSON documents in typed collections, so each product
 keeps its own domain model and still gets history, search by status and a single backup file."""
+import contextlib
 import json
 import os
 import sqlite3
@@ -40,8 +41,32 @@ MIGRATIONS = [
             seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)""",
          "CREATE INDEX IF NOT EXISTS records_updated ON records (collection, updated_at)",
          "CREATE INDEX IF NOT EXISTS audit_action ON audit (action, seq)"]),
+    # A running job holds a lease, so work a crashed process left behind is picked up again. The
+    # journal holds every write to the target with the value before it; one cause writes a record once.
+    (5, ["ALTER TABLE jobs ADD COLUMN lease_until REAL",
+         """CREATE TABLE IF NOT EXISTS journal (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, actor TEXT NOT NULL, cause TEXT NOT NULL, ref TEXT NOT NULL,
+            obj TEXT NOT NULL, record TEXT NOT NULL, op TEXT NOT NULL, changes TEXT NOT NULL,
+            UNIQUE (cause, ref, obj, record))""",
+         "CREATE INDEX IF NOT EXISTS journal_record ON journal (obj, record, seq)"]),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
+
+
+class Result:
+    """The rows of one statement, read while the store is locked, so another thread can't disturb them."""
+
+    def __init__(self, cur):
+        self.rows, self.lastrowid, self.rowcount = cur.fetchall(), cur.lastrowid, cur.rowcount
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+    def __iter__(self):
+        return iter(self.rows)
 
 
 class Conflict(Exception):
@@ -55,7 +80,11 @@ class Store:
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA busy_timeout=5000")
+        if path != ":memory:":
+            self.db.execute("PRAGMA journal_mode=WAL")
         self.lock = threading.RLock()
+        self._depth = 0
         self.migrate()
 
     def migrate(self):
@@ -86,7 +115,26 @@ class Store:
 
     def x(self, sql, args=()):
         with self.lock:
-            return self.db.execute(sql, args)
+            return Result(self.db.execute(sql, args))
+
+    @contextlib.contextmanager
+    def tx(self):
+        """All the statements inside are kept, or none of them. Nested calls join the outer one."""
+        with self.lock:
+            if self._depth:
+                yield
+                return
+            self.db.execute("BEGIN IMMEDIATE")
+            self._depth = 1
+            try:
+                yield
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            else:
+                self.db.execute("COMMIT")
+            finally:
+                self._depth = 0
 
     # records
     def put(self, collection, id, data, status=None, expect_version=None):
@@ -106,7 +154,7 @@ class Store:
         row = self.x("SELECT * FROM records WHERE collection=? AND id=?", (collection, id)).fetchone()
         return None if row is None else dict(json.loads(row["data"]), _status=row["status"], _version=row["version"])
 
-    def list(self, collection, status=None, limit=500):
+    def list(self, collection, status=None, limit=-1):
         q, a = "SELECT * FROM records WHERE collection=?", [collection]
         if status:
             q, a = q + " AND status=?", a + [status]
@@ -116,7 +164,7 @@ class Store:
     def page(self, collection, status=None, where=None, offset=0, limit=25, newest_first=True):
         """One page of a collection, filtered by status and an optional predicate on the record.
         Returns {items, total, offset, limit, next}; next is the offset of the following page or None."""
-        rows = self.list(collection, status, limit=100000)
+        rows = self.list(collection, status)
         if where:
             rows = [r for r in rows if where(r)]
         if newest_first:
@@ -132,6 +180,21 @@ class Store:
 
     def ops(self):
         return [dict(r, payload=json.loads(r["payload"])) for r in self.x("SELECT * FROM ops ORDER BY seq").fetchall()]
+
+    # the journal: what was written to the target, by what, and what was there before
+    def journal(self, actor, cause, ref, obj, record, op, changes, at=None):
+        """One write. Repeating it for the same cause, ref and record keeps the first entry."""
+        self.x("INSERT OR IGNORE INTO journal (at, actor, cause, ref, obj, record, op, changes) VALUES (?,?,?,?,?,?,?,?)",
+               (self.clock() if at is None else at, actor, cause, ref, obj, record, op, json.dumps(changes, sort_keys=True)))
+
+    def events(self, obj=None, record=None, cause=None, ref=None):
+        where, args = [], []
+        for col, v in (("obj", obj), ("record", record), ("cause", cause), ("ref", ref)):
+            if v is not None:
+                where.append(col + "=?")
+                args.append(v)
+        q = "SELECT * FROM journal" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY seq"
+        return [dict(r, changes=json.loads(r["changes"])) for r in self.x(q, args)]
 
     def counts(self, collection):
         return {r[0] or "none": r[1] for r in self.x("SELECT status, COUNT(*) FROM records WHERE collection=? GROUP BY status", (collection,))}

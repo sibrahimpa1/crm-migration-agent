@@ -12,15 +12,21 @@ background jobs, with roles and a hash-chained audit log.
 - Cleanup fixes dirty values in the export before the rehearsal, from a preview with a token, and
   can be undone. The cutover watch applies signed change notifications from the source once each,
   and a parity job finds drift (missed changes, deletions) and alerts once per drift.
-- Every decision is written to an operations log and replayed on start, so a restart forgets nothing.
+- Every decision is written to an operations log and replayed on start, and every write to HubSpot
+  is in a journal with the value before it, so a restart forgets nothing and a batch loaded last
+  week can still be rolled back.
+
+One lock guards the decisions held in memory: run one process per migration.
 """
 from __future__ import annotations
 
 import copy
-import csv
-import io
+import datetime
+import functools
 import json
 import logging
+import re
+import threading
 
 from . import cleanup as CL
 from . import cutover as CU
@@ -28,7 +34,7 @@ from . import watch as W
 from . import fixes
 from . import matching as MT
 from . import sources as SRC
-from .data import EXPORT
+from .data import EXPORT, HUBSPOT_OWNERS, ZOHO_FIELDS, ZOHO_OWNERS
 from .evals import RECORDED
 from .mapping import blocking
 from .migration import Migration, MigrationError, MockHubSpot, RateLimited, version
@@ -38,6 +44,7 @@ from .platform.auth import Forbidden, Roles
 from .platform.jobs import Jobs, Permanent
 from .platform.keys import ApiKeys
 from .platform.ratelimit import RateLimiter
+from .platform import csvsafe, outbound
 from .platform import webhooks as WH
 from .platform.store import Store
 from .rehearse import ORDER, convert, rehearse
@@ -89,11 +96,16 @@ def check_setting(key, value):
             raise ValueError(f"{key} must be a whole number from {spec['min']} to {spec['max']}.")
     if t == "bool" and not isinstance(value, bool):
         raise ValueError(f"{key} must be true or false.")
-    if t == "datetime" and not (isinstance(value, str) and len(value) == 16 and value[4] == "-" and value[10] == "T"):
-        raise ValueError(f"{key} must look like 2026-12-01T09:00.")
-    if t == "url" and not (isinstance(value, str) and (value == "" or value.startswith("https://"))):
-        raise ValueError(f"{key} must start with https:// (or be empty to switch webhooks off).")
-    if t == "channel" and not (isinstance(value, str) and value.startswith("#") and 1 < len(value) <= 80):
+    if t == "datetime":
+        try:
+            ok = isinstance(value, str) and datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M") == value
+        except ValueError:
+            ok = False
+        if not ok:
+            raise ValueError(f"{key} must look like 2026-12-01T09:00.")
+    if t == "url" and value != "":
+        outbound.check_url(value)
+    if t == "channel" and not (isinstance(value, str) and re.fullmatch(r"#[a-z0-9_-]{1,79}", value)):
         raise ValueError(f"{key} must be a Slack channel like #crm-migration.")
     return value
 
@@ -103,12 +115,31 @@ class Hub(MockHubSpot):
     record; the upsert then merges: fields the source has win, HubSpot-only fields stay."""
     def __init__(self, **kw):
         super().__init__(**kw)
+        self.reset()
+
+    def reset(self):
+        self.objects = {o: {} for o in ORDER}
         self.existing = {o: {e["hs_id"]: dict(e["props"]) for e in MT.EXISTING.get(o, [])} for o in ORDER}
         self.stamped = {o: {} for o in ORDER}
 
     def stamp(self, obj, zid, hs_id):
         self.objects[obj][zid] = dict(self.existing[obj].pop(hs_id), zoho_id=zid)
         self.stamped[obj][zid] = hs_id
+
+    def replay(self, e):
+        """One journal entry, applied again."""
+        obj, zid = e["obj"], e["record"]
+        if e["op"] == "match":
+            return self.stamp(obj, zid, e["ref"])
+        if e["op"] == "delete":
+            return self.delete(obj, zid)
+        cur = dict(self.objects[obj].get(zid) or {})
+        for p, (_, new) in e["changes"].items():
+            if new is None:
+                cur.pop(p, None)
+            else:
+                cur[p] = new
+        self.objects[obj][zid] = cur
 
     def upsert(self, obj, records):
         before = {r["props"]["zoho_id"]: copy.deepcopy(self.objects[obj].get(r["props"]["zoho_id"])) for r in records}
@@ -120,40 +151,78 @@ class Hub(MockHubSpot):
         return res
 
 
+def decision(fn):
+    """A person's action: one at a time, and stored completely or not at all. A refusal is kept, because
+    it is audited. If anything else goes wrong, memory is rebuilt from what the store holds."""
+    @functools.wraps(fn)
+    def run(self, *a, **k):
+        with self.lock:
+            try:
+                with self.s.tx():
+                    try:
+                        return fn(self, *a, **k)
+                    except (Forbidden, ValueError, MigrationError) as e:
+                        refused = e
+            except Exception:
+                self._restore()
+                raise
+            raise refused
+    return run
+
+
+def reading(fn):
+    @functools.wraps(fn)
+    def run(self, *a, **k):
+        with self.lock:
+            return fn(self, *a, **k)
+    return run
+
+
+MAX_NOTIFICATION = 256 * 1024      # bytes; a record change is a few hundred
+
+
 class Service:
-    def __init__(self, store=None, source_secret=None, out_secret="whsec_out_demo", key_token=None):
+    def __init__(self, store=None, source_secret=None, out_secret="whsec_out_demo", key_token=None, post=None):
         self.s = store or Store()
+        self.lock = threading.RLock()
         self.audit = Audit(self.s)
         self.jobs = Jobs(self.s, self.audit, base_delay=60)
         self.roles = Roles(USERS, PERMISSIONS)
         self.keys = ApiKeys(self.s, self.audit, token=key_token)
         self.limiter = RateLimiter(lambda: self.s.setting("rate_limit_per_minute"), self.s.clock)
-        self.source_secret, self.out_secret = source_secret, out_secret
+        self.source_secret, self.out_secret, self.post = source_secret, out_secret, post
         self.hub = Hub()
-        self.mig = Migration(RECORDED, hub=self.hub)
         self.adapters = {"Zoho CRM": Mock("Zoho CRM"), "Salesforce": Mock("Salesforce"), "Pipedrive": Mock("Pipedrive"),
                          "HubSpot": Mock("HubSpot"), "Claude": Mock("Claude (recorded mapping)"), "Slack": Mock("Slack"),
                          "Outbound webhooks": Mock("Outbound webhooks")}
-        self.decisions, self.conflicts = {}, {}
-        self._export = None
         for k, v in DEFAULT_SETTINGS.items():
             if self.s.setting(k) is None:
                 self.s.set_setting(k, v)
-        self.jobs.handler("source.extract")(lambda p, j: self._extract(p["source"]))
-        self.jobs.handler("migration.rehearse")(lambda p, j: self._rehearse())
-        self.jobs.handler("match.run")(lambda p, j: self._match())
-        self.jobs.handler("load.batch")(lambda p, j: self._batch(p))
-        self.jobs.handler("delta.run")(lambda p, j: self._delta())
-        self.jobs.handler("delta.apply")(lambda p, j: self._apply(p["key"]))
-        self.jobs.handler("writeback.record")(lambda p, j: self._writeback(p["key"]))
-        self.jobs.handler("source.change")(lambda p, j: self._source_change(p))
-        self.jobs.handler("watch.parity")(lambda p, j: self._watch())
-        self.jobs.handler("webhook.deliver")(lambda p, j: self._deliver(p))
-        self._replay()
+        for kind, fn in {
+            "source.extract": lambda p, j: self._extract(p["source"]), "migration.rehearse": lambda p, j: self._rehearse(),
+            "match.run": lambda p, j: self._match(), "load.batch": lambda p, j: self._batch(p), "delta.run": lambda p, j: self._delta(),
+            "delta.apply": lambda p, j: self._apply(p["key"]), "writeback.record": lambda p, j: self._writeback(p["key"]),
+            "source.change": lambda p, j: self._source_change(p), "watch.parity": lambda p, j: self._watch(),
+            "webhook.deliver": lambda p, j: self._deliver(p, j),
+        }.items():
+            self.jobs.handler(kind)(self._locked(fn))
+        self._restore()
+
+    def _locked(self, fn):
+        def run(payload, job):
+            with self.lock:
+                return fn(payload, job)
+        return run
 
     # ---------------------------------------------------------------- restart safety
-    def _replay(self):
-        """Rebuild the decisions from the operations log, in order, without auditing them again."""
+    def _restore(self):
+        """Everything held in memory, rebuilt from the store: the decisions from the operations log, in
+        order and without auditing them again, and the mock HubSpot from the journal."""
+        self.mig = Migration(RECORDED, hub=self.hub)
+        self.decisions, self.conflicts, self._export = {}, {}, None
+        self.hub.reset()
+        for e in self.s.events():
+            self.hub.replay(e)
         ops = self.s.ops()
         for o in ops:
             p = o["payload"]
@@ -171,7 +240,6 @@ class Service:
                 self.conflicts[p["key"]] = p["keep"]
         if ops:
             log.info("replayed", extra={"ctx": {"ops": len(ops)}})
-        return len(ops)
 
     # ---------------------------------------------------------------- the export, after cleanup
     def export(self):
@@ -204,7 +272,43 @@ class Service:
             log.info("queued", extra={"ctx": {"kind": kind, "key": key, "by": who}})
         return r
 
+    def _loaded(self):
+        """The mapping the load was signed off with. Everything after the load goes through it, so a
+        later edit of the mapping can't change what the delta or a notification writes."""
+        run = self.s.get("runs", "load")
+        return run["mapping"] if run else self.mig.m
+
+    def _write(self, actor, cause, ref, obj, zid, props, adapter=True):
+        """Set these properties on one HubSpot record (None archives it) and journal what changed."""
+        cur = self.hub.objects[obj].get(zid)
+        if adapter:
+            self.adapters["HubSpot"].call("batch_upsert" if props is not None else "archive", object=obj, n=1)
+        with self.s.tx():
+            if props is None:
+                if cur is not None:
+                    self.s.journal(actor, cause, ref, obj, zid, "delete", {p: [v, None] for p, v in cur.items()})
+                    self.hub.delete(obj, zid)
+                return
+            changes = {p: [(cur or {}).get(p), v] for p, v in props.items() if (cur or {}).get(p) != v}
+            if changes:
+                self.s.journal(actor, cause, ref, obj, zid, "update" if cur is not None else "create", changes)
+                self.hub.objects[obj][zid] = {k: v for k, v in dict(cur or {}, **props).items() if v is not None}
+
+    @decision
+    def hubspot_changed(self, edits):
+        """Edits people made in HubSpot, from its property history. They are journaled as theirs, so
+        nothing Ferry does later writes over them without a decision."""
+        for e in edits:
+            if e["id"] in self.hub.objects[e["obj"]]:
+                self._write(e["by"], "hubspot", f"{e['at']}:{e['prop']}", e["obj"], e["id"], {e["prop"]: e["value"]}, adapter=False)
+
+    def _edited_by_person(self, obj, zid, prop):
+        """The journal entry of the last write to this property, if a person in HubSpot made it."""
+        last = next((e for e in reversed(self.s.events(obj, zid)) if prop in e["changes"]), None)
+        return last if last and last["cause"] == "hubspot" else None
+
     # ---------------------------------------------------------------- extract, rehearse, match
+    @decision
     def extract(self, who):
         self._need(who, "migration.run", "source")
         src = self.s.setting("source")
@@ -220,20 +324,32 @@ class Service:
         self.s.put("runs", "extract", {"source": src, "counts": counts, "losses": SRC.LOSSES[src]}, status="done")
         return counts
 
+    @decision
     def edit_mapping(self, who, label):
         self._need(who, "mapping.edit", "mapping")
+        self._not_while_loading()
         fn = dict(fixes.ALL)[label]
         had = bool(self.mig.approval)
         self.mig.edit("nina", fn, label)
         self.s.op(who, "mapping.edit", {"label": label})
         self._do(who, "mapping.edit", f"mapping:{version(self.mig.m)}", {"fix": label, "sign_off_withdrawn": had})
 
+    @decision
     def approve_owner(self, who, zoho_owner, hub_owner):
         self._need(who, "owners.approve", f"owner:{zoho_owner}")
+        if zoho_owner not in ZOHO_OWNERS or hub_owner not in HUBSPOT_OWNERS:
+            raise ValueError("Unknown source owner or HubSpot user.")
+        self._not_while_loading()
         self.mig.approve_owner("omar", zoho_owner, hub_owner)
         self.s.op(who, "owner.approve", {"zoho": zoho_owner, "hubspot": hub_owner})
         self._do(who, "owner.approved", f"owner:{zoho_owner}", {"to": hub_owner})
 
+    def _not_while_loading(self):
+        run = self.s.get("runs", "load")
+        if run and run["_status"] in ("running", "paused"):
+            raise ValueError("A load is running with the signed-off mapping. Wait for it to finish.")
+
+    @decision
     def rehearse(self, who):
         self._need(who, "migration.run", "rehearsal")
         return self._queue("migration.rehearse", {}, f"rehearse:{version(self.mig.m)}", who)
@@ -243,6 +359,7 @@ class Service:
         self.s.put("runs", "rehearsal", {"version": version(self.mig.m), "totals": r["totals"]}, status="done")
         return r["totals"]
 
+    @decision
     def match(self, who):
         self._need(who, "migration.run", "matches")
         return self._queue("match.run", {}, f"match:{version(self.mig.m)}", who)
@@ -255,23 +372,31 @@ class Service:
         self.s.put("runs", "matches", p, status="open" if MT.open_reviews(p) else "done")
         return {"matched": sum(len(x) for x in p["matches"].values()), "reviews": len(MT.open_reviews(p))}
 
+    @decision
     def decide_match(self, who, zid, action):
         self._need(who, "matches.decide", f"record:{zid}")
         if action not in ("merge", "separate"):
             raise ValueError("Decide merge or separate.")
+        if self._load_state():
+            raise ValueError("The load has started; this match is already applied.")
+        if zid not in {m["id"] for lst in self._plan()["matches"].values() for m in lst if m["action"] != "update"}:
+            raise ValueError(f"{zid} has no likely match to decide.")
         self.decisions[zid] = action
         self.s.op(who, "match.decide", {"record": zid, "action": action})
         self._do(who, f"match.{action}", f"record:{zid}")
         self._match()
 
+    @decision
     def sign_off(self, who):
         self._need(who, "mapping.signoff", "mapping")
+        self._not_while_loading()
         a = self.mig.sign_off("omar")
         self.s.op(who, "sign_off", {"version": a["version"]})
         self._do(who, "mapping.signed_off", f"mapping:{a['version']}")
         return a
 
     # ---------------------------------------------------------------- load
+    @decision
     def start_load(self, who, acknowledge_errors=False):
         self._need(who, "migration.run", "load")
         try:
@@ -281,7 +406,10 @@ class Service:
             raise
 
     def _start_load(self, who, acknowledge_errors):
-        v = version(self.mig.m)
+        v, old = version(self.mig.m), self.s.get("runs", "load")
+        if self._load_state():
+            raise ValueError("The load is already running." if old["_status"] in ("running", "paused") else
+                             "This migration is loaded. Later changes go through the delta run; to load again, roll every batch back first.")
         if not self.mig.approval or self.mig.approval["version"] != v:
             raise ValueError("The load needs a sign-off on this exact mapping.")
         plan = self._plan()
@@ -291,45 +419,109 @@ class Service:
         errors = sum(t["error"] for t in r["totals"].values())
         if errors and not acknowledge_errors:
             raise ValueError(f"{errors} record(s) would fail. Acknowledge them to load the rest and keep the list.")
-        for obj, zid, hs in MT.stamps(plan):
-            self.hub.stamp(obj, zid, hs)
         size = self.s.setting("batch_size")
         chunks = []
         for obj in ORDER:
             ids = [x["id"] for x in r["objects"][obj] if x["status"] != "error" and not x.get("merged_into")]
             chunks += [{"obj": obj, "ids": ids[k:k + size]} for k in range(0, len(ids), size)]
-        for n, c in enumerate(chunks, 1):
-            c["n"], c["version"], c["of"] = n, v, len(chunks)
-        self.s.put("runs", "load", {"version": v, "chunks": chunks, "stamped": len(MT.stamps(plan)), "acknowledged_errors": errors}, status="running")
-        self._do(who, "load.started", f"mapping:{v}", {"batches": len(chunks), "stamped": len(MT.stamps(plan)), "acknowledged_errors": errors})
-        return self._queue("load.batch", chunks[0], f"load:{v}:1", who)
+        if not chunks:
+            raise ValueError("No record passes the rehearsal, so there is nothing to load.")
+        stamps = [x for x in MT.stamps(plan) if x[2] in self.hub.existing[x[0]]]      # a second load finds them stamped
+        for obj, zid, hs in stamps:
+            self.hub.stamp(obj, zid, hs)
+            self.s.journal(who, "match", hs, obj, zid, "match", {p: [None, x] for p, x in self.hub.objects[obj][zid].items()})
+        run, done = (old["run"] + 1 if old else 1), len(self.s.list("batches"))
+        for n, c in enumerate(chunks, done + 1):
+            c["n"], c["version"], c["of"], c["run"] = n, v, done + len(chunks), run
+        self.s.put("runs", "load", {"version": v, "run": run, "first": done + 1, "chunks": chunks, "stamped": len(stamps), "acknowledged_errors": errors,
+                                    "mapping": copy.deepcopy(self.mig.m)}, status="running")
+        self._do(who, "load.started", f"mapping:{v}", {"batches": len(chunks), "stamped": len(stamps), "acknowledged_errors": errors})
+        return self._queue_batch(chunks[0], who)
+
+    def _load_state(self):
+        """'running', 'paused' or 'done' while a load stands; None before one and after a full rollback."""
+        run = self.s.get("runs", "load")
+        if not run:
+            return None
+        rolled = [b for b in self.s.list("batches") if b["n"] >= run["first"]]
+        if run["_status"] == "done" and all(b.get("rolled_back") for b in rolled):
+            return None
+        return run["_status"]
+
+    def _queue_batch(self, c, who="system", again=""):
+        return self._queue("load.batch", c, f"load:{c['version']}:{c['run']}:{c['n']}{again}", who)
+
+    @decision
+    def pause_load(self, who):
+        """Stop after the batch in hand. Everything written stays, and resume goes on from there."""
+        self._need(who, "migration.run", "load")
+        run = self.s.get("runs", "load")
+        if not run or run["_status"] != "running":
+            raise ValueError("No load is running.")
+        self.s.put("runs", "load", self._plain(run), status="paused")
+        self._do(who, "load.paused", f"mapping:{run['version']}")
+
+    @decision
+    def resume_load(self, who):
+        self._need(who, "migration.run", "load")
+        run = self.s.get("runs", "load")
+        if not run or run["_status"] != "paused":
+            raise ValueError("The load isn't paused.")
+        run = dict(self._plain(run), resumed=run.get("resumed", 0) + 1)
+        self.s.put("runs", "load", run, status="running")
+        written = {b["n"] for b in self.s.list("batches", status="written")}
+        nxt = next(c for c in run["chunks"] if c["n"] not in written)
+        self._do(who, "load.resumed", f"mapping:{run['version']}", {"next_batch": nxt["n"]})
+        return self._queue_batch(nxt, who, f":resumed{run['resumed']}")
+
+    @staticmethod
+    def _plain(d):
+        return {k: v for k, v in d.items() if not k.startswith("_")}
 
     def _batch(self, c):
-        r = self._rehearsal()
-        rows = {x["id"]: x for x in r["objects"][c["obj"]]}
-        chunk = [rows[i] for i in c["ids"]]
+        """One batch. What HubSpot held before is stored first, so if the process dies between the
+        write and the journal, the repeated batch still knows which records it created."""
+        run, key = self.s.get("runs", "load"), str(c["n"])
+        if run["_status"] == "paused":
+            return {"held": True}
+        b = self.s.get("batches", key)
+        if b and b["_status"] != "writing":
+            return {"written": b["ok"], "rejected": [f["id"] for f in b["failed"]], "repeated": True}
+        rows = {x["id"]: x for x in rehearse(run["mapping"], self.export())["objects"][c["obj"]]}
+        chunk, held = [rows[i] for i in c["ids"]], self.hub.objects[c["obj"]]
+        if not b:
+            b = {"n": c["n"], "run": c["run"], "obj": c["obj"], "ids": c["ids"], "before": {i: copy.deepcopy(held.get(i)) for i in c["ids"]}}
+            self.s.put("batches", key, b, status="writing")
+        before = b["before"]
         try:
             self.adapters["HubSpot"].call("batch_upsert", object=c["obj"], n=len(chunk))
             res = self.hub.upsert(c["obj"], chunk)
         except RateLimited as e:
             raise ConnectionError(f"HubSpot {e}: retrying batch {c['n']} with the same idempotency keys")
-        b = {"n": c["n"], "obj": c["obj"], "ids": c["ids"], "results": res, "retries": [], "rolled_back": False,
-             "ok": sum(1 for x in res if x["ok"]), "failed": [x for x in res if not x["ok"]]}
-        self.mig.batches.append(b)
-        self.s.put("batches", str(c["n"]), {k: v for k, v in b.items() if k != "results"}, status="written")
-        if c["n"] < c["of"]:
-            nxt = self.s.get("runs", "load")["chunks"][c["n"]]
-            self.jobs.enqueue("load.batch", nxt, key=f"load:{c['version']}:{c['n'] + 1}", max_attempts=self.s.setting("max_attempts"))
-        else:
-            rec = self.reconcile()
-            self.s.put("runs", "reconcile", rec, status="done")
-            self.s.put("runs", "load", dict(self.s.get("runs", "load"), finished=True), status="done")
-            self._event("load.completed", f"load:{c['version']}", {"version": c["version"], "batches": c["of"],
-                        "missing": sum(len(v["missing"]) for v in rec.values())})
-        return {"written": b["ok"], "rejected": [f["id"] for f in b["failed"]]}
+        out = {"n": c["n"], "run": c["run"], "obj": c["obj"], "ids": c["ids"], "retries": [], "rolled_back": False,
+               "ok": sum(1 for x in res if x["ok"]), "failed": [x for x in res if not x["ok"]]}
+        with self.s.tx():
+            for x in res:
+                if x["ok"]:
+                    was = before[x["id"]] or {}
+                    changes = {p: [was.get(p), v] for p, v in held[x["id"]].items() if was.get(p) != v}
+                    if changes:
+                        self.s.journal("system", "load", f"{c['run']}:{c['n']}", c["obj"], x["id"], "update" if before[x["id"]] else "create", changes)
+            self.s.put("batches", key, out, status="written")
+            left = [x for x in run["chunks"] if x["n"] > c["n"]]
+            if left:
+                self._queue_batch(left[0])
+            else:
+                rec = self.reconcile()
+                self.s.put("runs", "reconcile", rec, status="done")
+                self.s.put("runs", "load", dict(self._plain(run), finished=True), status="done")
+                self._event("load.completed", f"load:{c['version']}:{c['run']}", {"version": c["version"], "batches": len(run["chunks"]),
+                            "missing": sum(len(v["missing"]) for v in rec.values())})
+        return {"written": out["ok"], "rejected": [f["id"] for f in out["failed"]]}
 
+    @reading
     def reconcile(self):
-        r = self._rehearsal()
+        r = rehearse(self._loaded(), self.export())
         out = {}
         for obj in ORDER:
             exp = {x["id"]: x["props"] for x in r["objects"][obj] if x["status"] != "error" and not x.get("merged_into")}
@@ -341,69 +533,109 @@ class Service:
                         "updated_existing": len(self.hub.stamped[obj])}
         return out
 
+    @decision
     def rollback(self, who, n):
         self._need(who, "batch.rollback", f"batch:{n}")
         try:
-            self.mig.rollback("nina", n)
-        except MigrationError as e:
+            undo = self._rollback_plan(n)
+        except ValueError as e:
             self.audit.record(who, "rollback.refused", f"batch:{n}", {"why": str(e)}, role=USERS[who]["role"])
-            raise ValueError(str(e))
-        self.s.put("batches", str(n), dict(self.s.get("batches", str(n)), rolled_back=True), status="rolled back")
-        self._do(who, "batch.rolled_back", f"batch:{n}")
+            raise
+        b = self.s.get("batches", str(n))
+        for e in undo:
+            back = None if e["op"] == "create" else {p: old for p, (old, _) in e["changes"].items()}
+            self._write(who, "rollback", e["ref"], b["obj"], e["record"], back)
+        self.s.put("batches", str(n), dict(self._plain(b), rolled_back=True), status="rolled back")
+        self._do(who, "batch.rolled_back", f"batch:{n}", {"records": len(undo)})
+
+    def _rollback_plan(self, n):
+        """The journal entries of one batch, newest first, if it can still be taken back cleanly."""
+        b = self.s.get("batches", str(n))
+        if not b or b["_status"] != "written":
+            raise ValueError("No such batch, or it's already rolled back.")
+        later = [x for x in self.s.list("batches", status="written") if x["n"] > n and ORDER.index(x["obj"]) > ORDER.index(b["obj"])]
+        if later:
+            raise ValueError(f"Roll back batch {max(x['n'] for x in later)} first: its records link to this one.")
+        mine = self.s.events(cause="load", ref=f"{b['run']}:{n}")
+        seq = {e["record"]: e["seq"] for e in mine}
+        touched = sorted({e["record"] for e in self.s.events(obj=b["obj"]) if e["seq"] > seq.get(e["record"], e["seq"])})
+        if touched:
+            raise ValueError(f"{', '.join(touched[:5])}{' and others' if len(touched) > 5 else ''} changed after this batch was written; rolling it back would lose those changes.")
+        return mine[::-1]
 
     # ---------------------------------------------------------------- cutover
+    @decision
     def run_delta(self, who):
         self._need(who, "cutover.run", "delta")
+        self._after_load()
         self._do(who, "delta.requested", "cutover")
         return self._queue("delta.run", {}, f"delta:{self.s.setting('freeze_at')}", who)
 
+    def _after_load(self):
+        if self._load_state() != "done":
+            raise ValueError("Nothing is loaded yet.")
+
     def _items(self):
-        return {i["key"]: i for i in CU.plan(self.mig.m, decisions=self.conflicts)}
+        return {i["key"]: i for i in CU.plan(self._loaded(), decisions=self.conflicts, export=self.export())}
 
     def _delta(self):
         out = {"update": 0, "create": 0, "conflict": 0, "kept": 0, "writeback": 0}
         for key, i in self._items().items():
+            if self.s.get("delta", key):
+                continue                              # a repeated run leaves what is done or decided alone
+            if i["kind"] == "update" and i["id"] not in self.hub.objects[i["obj"]]:
+                self.s.put("delta", key, i, status="not in HubSpot")
+                continue
             if i["kind"] in ("update", "create"):
-                self._upsert(i["obj"], i["props"])
+                self._write(i["by"], "delta", key, i["obj"], i["id"], i["props"] if i["kind"] == "create" else i["values"])
                 self.s.put("delta", key, i, status="applied")
             elif i["kind"] == "conflict":
-                self.s.put("delta", key, i, status="needs a decision")
-                self._event("conflict.opened", key, {"record": i["id"], "property": i["prop"], "source": i["source"], "hubspot": i["hubspot"]}, slack=True)
+                self._open_conflict(i)
             elif i["kind"] == "kept":
                 self.s.put("delta", key, i, status="kept")
             elif i["kind"] == "backsync":
                 if not self.s.setting("write_back"):
                     continue
-                self.s.put("delta", key, i, status="queued")
-                self.jobs.enqueue("writeback.record", {"key": key}, key=f"writeback:{key}", max_attempts=self.s.setting("max_attempts"))
+                with self.s.tx():
+                    self.s.put("delta", key, i, status="queued")
+                    self.jobs.enqueue("writeback.record", {"key": key}, key=f"writeback:{key}", max_attempts=self.s.setting("max_attempts"))
                 out["writeback"] += 1
                 continue
             out[i["kind"]] += 1
+        for e in self.s.list("source_edits", status="received"):       # notifications that came before the record was loaded
+            if e["via"] == "webhook":
+                self._sync_change(e)
         return out
 
-    def _upsert(self, obj, props):
-        cur = self.hub.objects[obj].get(props["zoho_id"], {})
-        self.hub.upsert(obj, [{"props": dict(cur, **props)}])
+    def _open_conflict(self, i):
+        with self.s.tx():
+            self.s.put("delta", i["key"], i, status="needs a decision")
+            self._event("conflict.opened", i["key"], {"record": i["id"], "property": i["prop"], "source": i["source"], "hubspot": i["hubspot"]}, slack=True)
 
+    @decision
     def decide_conflict(self, who, key, keep):
         self._need(who, "conflicts.decide", key)
         if keep not in ("source", "hubspot"):
             raise ValueError("Keep source or hubspot.")
+        i = self.s.get("delta", key)
+        if not i or i["kind"] != "conflict":
+            raise ValueError("No such conflict.")
+        if i["_status"] != "needs a decision" or key in self.conflicts:
+            raise ValueError("This conflict is already decided.")
         self.conflicts[key] = keep
         self.s.op(who, "conflict.decide", {"key": key, "keep": keep})
         self._do(who, "conflict.decided", key, {"keep": keep})
         return self._queue("delta.apply", {"key": key}, f"apply:{key}:{keep}", who)
 
     def _apply(self, key):
-        i = self._items()[key]
-        if i["keep"] == "source":
-            cur = self.hub.objects[i["obj"]][i["id"]]
-            self.hub.objects[i["obj"]][i["id"]] = dict(cur, **{i["prop"]: i["source"]})
+        i = dict(self._plain(self.s.get("delta", key)), keep=self.conflicts[key])
+        if i["keep"] == "source" and i["id"] in self.hub.objects[i["obj"]]:
+            self._write("system", "conflict", key, i["obj"], i["id"], {i["prop"]: i["source"]})
         self.s.put("delta", key, i, status="kept " + i["keep"])
         return {"kept": i["keep"]}
 
     def _writeback(self, key):
-        i = self._items()[key]
+        i = self._plain(self.s.get("delta", key))
         if CU.refused(i):
             self.s.put("delta", key, i, status="refused")
             raise Permanent(next(p for p in i["problems"] if "can't be written back" in p))
@@ -413,6 +645,7 @@ class Service:
         return {"written_to": SRC.NAMES[src]}
 
     # ---------------------------------------------------------------- cleanup
+    @reading
     def cleanup_preview(self, who, rules=None):
         self._need(who, "read", "cleanup")
         return self._preview(rules)
@@ -425,9 +658,10 @@ class Service:
         p["effect"] = {o: {"before": before[o], "after": after[o]} for o in before}
         return p
 
+    @decision
     def cleanup_apply(self, who, token, rules=None):
         self._need(who, "cleanup.apply", "cleanup")
-        if self.s.get("runs", "load"):
+        if self._load_state():
             raise ValueError("The load has started; clean the data in HubSpot now, not in the export.")
         p = self._preview(rules)
         if not p["changes"]:
@@ -447,6 +681,7 @@ class Service:
         self._event("cleanup.applied", f"cleanup:v{n}", {"version": n, "changes": len(p["changes"]), "rules": p["selected"]})
         return {"version": n, "changes": len(p["changes"]), "sign_off_withdrawn": withdrawn}
 
+    @decision
     def cleanup_undo(self, who, n):
         self._need(who, "cleanup.apply", f"cleanup:v{n}")
         v = self.s.get("cleanup", f"v{n}")
@@ -454,7 +689,7 @@ class Service:
             raise KeyError(n)
         if v["_status"] != "applied":
             raise ValueError(f"Cleanup v{n} is already undone.")
-        if self.s.get("runs", "load"):
+        if self._load_state():
             raise ValueError("The load has started; this cleanup is already in HubSpot.")
         later = [c for c in self.s.list("cleanup", status="applied") if c["n"] > n]
         if later:
@@ -467,8 +702,11 @@ class Service:
         self._do(who, "cleanup.undone", f"cleanup:v{n}", {"changes": len(v["changes"])})
 
     # ---------------------------------------------------------------- cutover watch
+    @decision
     def source_webhook(self, body, signature):
         """A signed change notification from the source. Returns the job, or the first job for a redelivery."""
+        if len(body) > MAX_NOTIFICATION:
+            raise ValueError("The notification is too large.")
         if not self.source_secret:
             raise Permanent("Source webhooks are off: set FERRY_SOURCE_WEBHOOK_SECRET.")
         try:
@@ -476,23 +714,37 @@ class Service:
         except WH.BadSignature as e:
             self.audit.record("source", "webhook.refused", "webhook:source", {"why": str(e)})
             raise
-        try:
-            evt = json.loads(body)
-            eid, obj, zid, changes = evt["event_id"], evt["obj"], evt["id"], evt["changes"]
-            if obj not in ORDER or not isinstance(changes, dict) or not changes:
-                raise ValueError
-        except (ValueError, KeyError, TypeError):
-            raise ValueError("The notification needs event_id, obj (companies, contacts or deals), id and changes.")
-        src = evt.get("source", self.s.setting("source"))
+        evt = self._read_notification(body)
+        eid, src = evt["event_id"], evt["source"]
         seen = self.s.x("SELECT job_id FROM webhook_events WHERE source=? AND event_id=?", (src, eid)).fetchone()
         if seen:
             self.audit.record("source", "webhook.duplicate", f"event:{eid}", {"job": seen[0]})
             return {"id": seen[0], "duplicate": True}
-        r = self.jobs.enqueue("source.change", {"event_id": eid, "obj": obj, "id": zid, "changes": changes, "at": evt.get("at"), "by": evt.get("by")},
-                              key=f"change:{src}:{eid}", max_attempts=self.s.setting("max_attempts"))
+        r = self.jobs.enqueue("source.change", evt, key=f"change:{src}:{eid}", max_attempts=self.s.setting("max_attempts"))
         self.s.x("INSERT INTO webhook_events VALUES (?,?,?,?)", (src, eid, self.s.clock(), r["id"]))
-        self.audit.record("source", "webhook.received", f"event:{eid}", {"record": f"{obj}:{zid}", "fields": sorted(changes), "job": r["id"]})
+        self.audit.record("source", "webhook.received", f"event:{eid}", {"record": f"{evt['obj']}:{evt['id']}", "fields": sorted(evt["changes"]), "job": r["id"]})
         return r
+
+    def _read_notification(self, body):
+        """The notification as a job payload. Only fields the source has, with plain values, get through."""
+        short = lambda v, n: isinstance(v, str) and 0 < len(v) <= n  # noqa: E731
+        try:
+            evt = json.loads(body)
+            eid, obj, zid, changes = evt["event_id"], evt["obj"], evt["id"], evt["changes"]
+            src = evt.get("source", self.s.setting("source"))
+            if obj not in ORDER or not isinstance(changes, dict) or not changes or not short(eid, 200) or not short(zid, 64) or src not in SRC.SOURCES:
+                raise ValueError
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            raise ValueError("The notification needs event_id, obj (companies, contacts or deals), id and changes.")
+        unknown = sorted(set(changes) - set(ZOHO_FIELDS[SRC.KEY[obj]]))
+        if unknown:
+            raise ValueError(f"The source has no {', '.join(u[:40] for u in unknown[:5])} on {obj}.")
+        if not all(isinstance(v, str) and len(v) <= 65536 for v in changes.values()):
+            raise ValueError("Each change must be text, as the source exports it.")
+        at, by = evt.get("at"), evt.get("by")
+        if at is not None and not (isinstance(at, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?", at)):
+            raise ValueError("at must look like 2026-12-02T11:05.")
+        return {"event_id": eid, "source": src, "obj": obj, "id": zid, "changes": changes, "at": at, "by": by if short(by, 120) else None}
 
     def _source_now(self):
         edits = [{"obj": c["obj"], "id": c["id"], "changes": {c["field"]: c["value"]}} for c in CU.CHANGES]
@@ -503,41 +755,65 @@ class Service:
         return W.source_now(self.export(), edits, deleted, created=[{"obj": n["obj"], "record": n["record"]} for n in CU.NEW])
 
     def _source_change(self, p):
-        seq = len(self.s.list("source_edits")) + 1
-        self.s.put("source_edits", p["event_id"], {"seq": seq, "obj": p["obj"], "id": p["id"], "changes": p["changes"], "at": p.get("at"),
-                                                   "by": p.get("by"), "via": "webhook"}, status="received")
-        if p["id"] not in self.hub.objects[p["obj"]]:
-            return {"synced": False, "why": "not in HubSpot yet; the load or the delta carries it"}
-        rec = next(r for r in self._source_now()[SRC.KEY[p["obj"]]] if r["id"] == p["id"])
-        props, _ = convert(p["obj"], rec, self.mig.m)
-        targets = {r["from"]: r["to"] for r in self.mig.m["fields"][p["obj"]]}
-        changed = {targets[f]: props.get(targets[f]) for f in p["changes"] if f in targets}
-        self.adapters["HubSpot"].call("batch_upsert", object=p["obj"], n=1)
-        cur = self.hub.objects[p["obj"]][p["id"]]
-        self.hub.objects[p["obj"]][p["id"]] = dict(cur, **changed)
-        self.s.put("source_edits", p["event_id"], dict(self.s.get("source_edits", p["event_id"]), synced=changed), status="synced")
-        return {"synced": True, "properties": sorted(changed)}
+        key = p["event_id"] if p["source"] == "zoho" else f"{p['source']}:{p['event_id']}"
+        if not self.s.get("source_edits", key):          # the job may run again after a crash
+            seq = max((e["seq"] for e in self.s.list("source_edits")), default=0) + 1
+            self.s.put("source_edits", key, {"key": key, "seq": seq, "obj": p["obj"], "id": p["id"], "changes": p["changes"], "at": p.get("at"),
+                                             "by": p.get("by"), "via": "webhook"}, status="received")
+        return self._sync_change(self.s.get("source_edits", key))
 
+    def _sync_change(self, edit):
+        """Carry one source change to HubSpot: the changed properties only, newest change last, and a
+        property somebody edited in HubSpot becomes a conflict instead of being written over."""
+        obj, zid, m = edit["obj"], edit["id"], self._loaded()
+        if zid not in self.hub.objects[obj]:
+            return {"synced": False, "why": "not in HubSpot yet; the load or the delta carries it"}
+        fields = {}
+        for f, v in edit["changes"].items():
+            newer = [e for e in self.s.list("source_edits") if e["key"] != edit["key"] and (e["obj"], e["id"]) == (obj, zid) and f in e["changes"]
+                     and e["_status"] in ("synced", "conflict") and (e["at"] or "") > (edit["at"] or "")]
+            if not newer:
+                fields[f] = v
+        rec = next((r for r in self._source_now()[SRC.KEY[obj]] if r["id"] == zid), None)
+        if rec is None or not fields:
+            self.s.put("source_edits", edit["key"], self._plain(edit), status="superseded")
+            return {"synced": False, "why": "a newer change is already in HubSpot" if rec else "the record was deleted in the source"}
+        props, _ = convert(obj, dict(rec, **fields), m)
+        values = {t: props.get(t) for f in fields for t in CU.targets(m, obj, f)}
+        clash = {t: e for t, e in ((t, self._edited_by_person(obj, zid, t)) for t in values) if e and values[t] != self.hub.objects[obj][zid].get(t)}
+        for t, e in clash.items():
+            self._open_conflict({"kind": "conflict", "key": f"{obj}:{zid}:{t}:{edit['key']}", "obj": obj, "id": zid, "prop": t, "source": values.pop(t),
+                                 "hubspot": self.hub.objects[obj][zid].get(t), "source_by": edit["by"], "source_at": edit["at"],
+                                 "hub_by": e["actor"], "hub_at": e["ref"].rsplit(":", 1)[0], "keep": None})
+        if values:
+            self._write(edit["by"] or "source", "notification", edit["key"], obj, zid, values)
+        self.s.put("source_edits", edit["key"], dict(self._plain(edit), synced=values), status="conflict" if clash else "synced")
+        return {"synced": bool(values), "properties": sorted(values), **({"conflicts": sorted(clash)} if clash else {})}
+
+    @decision
     def source_silent(self, item):
         """The demo's way of changing the source without a notification (as a lost notification would)."""
         if item["kind"] == "delete":
             self.s.put("source_deletes", f"{item['obj']}:{item['id']}", item, status="deleted")
         else:
-            seq = len(self.s.list("source_edits")) + 1
-            self.s.put("source_edits", f"silent:{item['obj']}:{item['id']}:{item['field']}",
-                       {"seq": seq, "obj": item["obj"], "id": item["id"], "changes": {item["field"]: item["value"]}, "at": item["at"],
+            seq = max((e["seq"] for e in self.s.list("source_edits")), default=0) + 1
+            key = f"silent:{item['obj']}:{item['id']}:{item['field']}"
+            self.s.put("source_edits", key,
+                       {"key": key, "seq": seq, "obj": item["obj"], "id": item["id"], "changes": {item["field"]: item["value"]}, "at": item["at"],
                         "by": item["by"], "via": "no notification"}, status="received")
 
+    @decision
     def run_watch(self, who):
         self._need(who, "watch.run", "watch")
+        self._after_load()
         slot = int(self.s.clock() // (60 * self.s.setting("watch_every_minutes")))
         return self._queue("watch.parity", {}, f"watch:{slot}", who)
 
     def _watch(self):
-        found = W.drift(self.mig.m, self._source_now(), self.hub.objects, set(self.s.setting("watch_baseline") or []))
+        found = W.drift(self._loaded(), self._source_now(), self.hub.objects, set(self.s.setting("watch_baseline") or []))
         runs = self.s.list("watch_runs")
         if self.s.setting("watch_baseline") is None:
-            keys = sorted(W.diff(self.mig.m, self._source_now(), self.hub.objects))
+            keys = sorted(W.diff(self._loaded(), self._source_now(), self.hub.objects))
             self.s.set_setting("watch_baseline", keys)
             self.s.put("watch_runs", str(len(runs) + 1), {"n": len(runs) + 1, "at": self.s.clock(), "baseline": len(keys), "drift": 0, "new": 0}, status="baseline")
             return {"baseline": len(keys)}
@@ -553,6 +829,7 @@ class Service:
         self.s.put("watch_runs", str(len(runs) + 1), {"n": len(runs) + 1, "at": self.s.clock(), "drift": len(found), "new": new}, status="done")
         return {"drift": len(found), "new": new}
 
+    @decision
     def decide_drift(self, who, key, action):
         self._need(who, "drift.decide", key)
         d = self.s.get("drift", key)
@@ -562,17 +839,24 @@ class Service:
             raise ValueError("This drift is already decided.")
         if action not in d["actions"]:
             raise ValueError(f"Choose {' or '.join(d['actions'])}.")
+        obj, zid = d["obj"], d["id"]
+        ref = f"{key}:{d['found_at']:.0f}"
+        if action != "accept" and d["kind"] == "changed" and self.hub.objects[obj].get(zid, {}).get(d["prop"]) != d["hubspot"]:
+            raise ValueError("HubSpot changed since this check. Run the watch again.")
         if action == "sync" and d["kind"] == "changed":
-            self.hub.objects[d["obj"]][d["id"]][d["prop"]] = d["source"]
+            self._write(who, "drift", ref, obj, zid, {d["prop"]: d["source"]})
         elif action == "sync":
-            rec = next(r for r in self._source_now()[SRC.KEY[d["obj"]]] if r["id"] == d["id"])
-            props, _ = convert(d["obj"], rec, self.mig.m)
-            self.hub.upsert(d["obj"], [{"props": props}])
+            rec = next((r for r in self._source_now()[SRC.KEY[obj]] if r["id"] == zid), None)
+            if rec is None:
+                raise ValueError("The source no longer has this record. Run the watch again.")
+            props, probs = convert(obj, rec, self._loaded())
+            if any(p["level"] == "error" for p in probs):
+                raise ValueError("HubSpot would refuse this record: " + next(p["text"] for p in probs if p["level"] == "error"))
+            self._write(who, "drift", ref, obj, zid, props)
         elif action == "archive":
-            self.hub.delete(d["obj"], d["id"])
+            self._write(who, "drift", ref, obj, zid, None)
         else:
             self.s.set_setting("watch_baseline", sorted(set(self.s.setting("watch_baseline") or []) | {key}))
-        self.adapters["HubSpot"].call("drift." + action, object=d["obj"], id=d["id"])
         self.s.put("drift", key, dict({k: v for k, v in d.items() if not k.startswith("_")}, decided=action, by=who), status="resolved")
         self._do(who, "drift." + action, key)
 
@@ -581,69 +865,72 @@ class Service:
         if slack:
             self.jobs.enqueue("webhook.deliver", {"to": "slack", "event": name, "ref": ref, "data": data}, key=f"slack:{name}:{ref}",
                               max_attempts=self.s.setting("max_attempts"))
-        if self.s.setting("webhook_url"):
+        if self.s.setting("webhook_url") and self.out_secret:
             self.jobs.enqueue("webhook.deliver", {"to": "webhook", "event": name, "ref": ref, "data": data}, key=f"hook:{name}:{ref}",
                               max_attempts=self.s.setting("max_attempts"))
 
-    def _deliver(self, p):
+    def _deliver(self, p, job):
         at = self.s.clock()
         if p["to"] == "slack":
             text = {"drift.detected": "Drift on {record}: {why}", "conflict.opened": "Conflict on {record} {property}: source says {source}, HubSpot says {hubspot}. Decide in Ferry."}
-            msg = text.get(p["event"], p["event"]).format(**{k: v for k, v in p["data"].items()})
+            # Slack reads <!channel> and <url|text> in a message, and the values come from CRM records
+            safe = {k: str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") for k, v in p["data"].items()}
+            msg = text.get(p["event"], p["event"]).format(**safe)
             self.adapters["Slack"].call("chat.postMessage", channel=self.s.setting("slack_channel"), text=msg)
             out = {"to": "slack", "channel": self.s.setting("slack_channel"), "text": msg}
         else:
             body = WH.envelope(p["event"], dict(p["data"], ref=p["ref"]), at)
+            url = self.s.setting("webhook_url")
+            if not url or not self.out_secret:
+                raise Permanent("Outbound webhooks are off: set webhook_url and FERRY_WEBHOOK_SECRET.")
             sig = WH.sign(self.out_secret, at, body)
-            self.adapters["Outbound webhooks"].call("post", url=self.s.setting("webhook_url"), event=p["event"])
-            out = {"to": self.s.setting("webhook_url"), "signature": sig, "body": body.decode()}
+            self.adapters["Outbound webhooks"].call("post", url=url, event=p["event"])
+            if self.post:
+                self.post(url, body, {"X-Ferry-Signature": sig, "X-Ferry-Delivery": str(job["id"])})
+            out = {"to": url, "signature": sig, "body": body.decode()}
         n = len(self.s.list("deliveries")) + 1
         self.s.put("deliveries", str(n), dict(out, n=n, event=p["event"], ref=p["ref"], at=at), status="delivered")
         return {"delivered": p["to"]}
 
     # ---------------------------------------------------------------- keys, exports, pages
+    @decision
     def issue_key(self, who, user, label=""):
         self._need(who, "keys.manage", f"user:{user}")
-        if user not in USERS:
+        if not isinstance(user, str) or user not in USERS:
             raise ValueError("Unknown user.")
+        if not isinstance(label, str) or len(label) > 80:
+            raise ValueError("A label is text of up to 80 characters.")
         return self.keys.issue(user, label, actor=who)
 
+    @decision
     def revoke_key(self, who, key_id):
         self._need(who, "keys.manage", key_id)
         self.keys.revoke(key_id, who)
 
+    @decision
     def export_csv(self, who, what):
         self._need(who, "export", f"export:{what}")
-        buf = io.StringIO()
-        w = csv.writer(buf)
         if what == "skip":
-            w.writerow(["object", "record", "status", "problem"])
-            for obj, rows in self._rehearsal()["objects"].items():
-                for x in rows:
-                    if x["status"] == "error":
-                        for p in x["problems"]:
-                            if p["level"] == "error":
-                                w.writerow([obj, x["id"], "would fail", p["text"]])
+            head = ["object", "record", "status", "problem"]
+            rows = [[obj, x["id"], "would fail", p["text"]] for obj, lst in self._rehearsal()["objects"].items() for x in lst if x["status"] == "error"
+                    for p in x["problems"] if p["level"] == "error"]
         elif what == "reconcile":
-            w.writerow(["object", "expected", "in_hubspot", "missing", "differ"])
-            for obj, r in self.reconcile().items():
-                w.writerow([obj, r["expected"], r["in_hubspot"], " ".join(r["missing"]), " ".join(r["differ"])])
+            head = ["object", "expected", "in_hubspot", "missing", "differ"]
+            rows = [[obj, r["expected"], r["in_hubspot"], " ".join(r["missing"]), " ".join(r["differ"])] for obj, r in self.reconcile().items()]
         elif what == "audit":
-            w.writerow(["seq", "at", "actor", "role", "action", "target", "detail"])
-            for a in reversed(self.audit.entries(limit=100000)):
-                w.writerow([a["seq"], a["at"], a["actor"], a["role"] or "", a["action"], a["target"] or "", json.dumps(a["detail"], sort_keys=True)])
+            head = ["seq", "at", "actor", "role", "action", "target", "detail"]
+            rows = [[a["seq"], a["at"], a["actor"], a["role"] or "", a["action"], a["target"] or "", json.dumps(a["detail"], sort_keys=True)]
+                    for a in reversed(self.audit.entries(limit=-1))]
         elif what == "cleanup":
-            w.writerow(["version", "rule", "object", "record", "field", "before", "after", "status"])
-            for v in self.s.list("cleanup"):
-                for c in v["changes"]:
-                    w.writerow([v["n"], c["rule"], c["obj"], c["id"], c["field"], c["before"], c["after"], v["_status"]])
+            head = ["version", "rule", "object", "record", "field", "before", "after", "status"]
+            rows = [[v["n"], c["rule"], c["obj"], c["id"], c["field"], c["before"], c["after"], v["_status"]] for v in self.s.list("cleanup") for c in v["changes"]]
         else:
             raise KeyError(what)
         self._do(who, "export", f"export:{what}")
-        return buf.getvalue()
+        return csvsafe.dump(head, rows)
 
     def audit_page(self, offset=0, limit=50, action=None):
-        rows = self.audit.entries(limit=100000)
+        rows = self.audit.entries(limit=-1)
         if action:
             rows = [r for r in rows if r["action"].startswith(action)]
         offset, limit = max(0, int(offset)), max(1, min(int(limit), 200))
@@ -651,16 +938,18 @@ class Service:
                 "next": offset + limit if offset + limit < len(rows) else None}
 
     def jobs_page(self, status=None, offset=0, limit=50):
-        rows = self.jobs.list(status, limit=100000)
+        rows = self.jobs.list(status, limit=-1)
         offset, limit = max(0, int(offset)), max(1, min(int(limit), 200))
         return {"items": rows[offset:offset + limit], "total": len(rows), "offset": offset, "limit": limit,
                 "next": offset + limit if offset + limit < len(rows) else None}
 
     # ---------------------------------------------------------------- admin
+    @decision
     def error_action(self, who, job_id, what):
         self._need(who, "errors.manage", f"job:{job_id}")
         (self.jobs.retry if what == "retry" else self.jobs.drop)(job_id, actor=who)
 
+    @decision
     def update_setting(self, who, key, value):
         self._need(who, "settings.edit", f"setting:{key}")
         try:
@@ -668,14 +957,17 @@ class Service:
         except ValueError as e:
             self.audit.record(who, "setting.refused", f"setting:{key}", {"value": value, "why": str(e)}, role=USERS[who]["role"])
             raise
+        if key in ("source", "freeze_at") and self._load_state():
+            raise ValueError(f"The load has started; {key} can't change any more.")
         self.s.set_setting(key, value)
         self._do(who, "setting.changed", f"setting:{key}", {"value": value})
 
     def integrations(self):
         return [dict(a.status(), env=ENV[k]) for k, a in self.adapters.items()]
 
+    @reading
     def snapshot(self):
-        clean = lambda r: {k: v for k, v in r.items() if k != "_version"}  # noqa: E731
+        clean = lambda r: {k: v for k, v in r.items() if k not in ("_version", "mapping", "before")}  # noqa: E731
         return {"extract": clean(self.s.get("runs", "extract") or {}), "rehearsal": clean(self.s.get("runs", "rehearsal") or {}),
                 "matches": clean(self.s.get("runs", "matches") or {}), "load": clean(self.s.get("runs", "load") or {}),
                 "reconcile": clean(self.s.get("runs", "reconcile") or {}), "batches": [clean(b) for b in self.s.list("batches")],
@@ -757,7 +1049,7 @@ def demo_run(path=":memory:"):
     attempt(svc.rollback, "sara", 1)
     attempt(svc.rollback, "nina", 1)                         # contacts and deals link to it
     tick(86400)
-    CU.apply_hub_edits(svc.hub)
+    svc.hubspot_changed(CU.HUB_EDITS)
     svc.run_delta("nina")
     drain()
     attempt(svc.decide_conflict, "omar", "contacts:C010:jobtitle", "hubspot")

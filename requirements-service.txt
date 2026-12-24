@@ -1,0 +1,4 @@
+# What the container installs, pinned. requirements.txt has the ranges the tests run against.
+fastapi==0.129.2
+starlette==0.52.1
+uvicorn==0.39.0

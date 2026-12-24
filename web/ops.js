@@ -2,7 +2,7 @@
    service run in ferry/service.py (demo_run); nothing on these pages is simulated in the browser. */
 (function () {
   "use strict";
-  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); };
   var pre = function (o) { return '<pre class="code">' + esc(typeof o === "string" ? o : JSON.stringify(o, null, 1)) + "</pre>"; };
   var P = { done: "k", applied: "k", "written back": "k", "kept hubspot": "k", "kept source": "k", kept: "k", update: "k", merge: "k", written: "k",
             separate: "i", review: "w", "needs a decision": "w", queued: "i", retry: "w", refused: "b", dead: "b", dropped: "b", "rolled back": "b", denied: "b", sync: "k", archive: "b", accept: "i", revoked: "b", undone: "b" };

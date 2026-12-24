@@ -14,21 +14,27 @@ var FerryEngine = (function () {
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   function pyRound2(x) { return Math.round(x * 100 + (x >= 0 ? 1e-9 : -1e-9)) / 100; }
 
+  var GROUPED_DE = /^(\d{1,3}(\.\d{3})+(,\d{1,2})?|\d+,\d{1,2})$/, GROUPED_EN = /^\d{1,3}(,\d{3})+(\.\d{1,2})?$/, PLAIN = /^(\d+(\.\d+)?|\.\d+)$/;
+  var MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
   function money(v) {
-    var s = (v || "").trim().replace(/€/g, "").replace(/ /g, "");
-    if (!s) return null;
-    if (/^\d{1,3}(\.\d{3})*(,\d{1,2})?$/.test(s)) s = s.replace(/\./g, "").replace(",", ".");
-    else if (/^\d+(,\d{1,2})$/.test(s)) s = s.replace(",", ".");
-    s = s.replace(/,/g, "");
-    if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(s)) return null;
-    return pyRound2(parseFloat(s));
+    var s = String(v || "").replace(/[€\s]/g, ""), neg = false;
+    if (s[0] === "(" && s[s.length - 1] === ")") { neg = true; s = s.slice(1, -1); }
+    else if (s[0] === "-") { neg = true; s = s.slice(1); }
+    else if (s[s.length - 1] === "-") { neg = true; s = s.slice(0, -1); }
+    if (GROUPED_DE.test(s)) s = s.replace(/\./g, "").replace(",", ".");
+    else if (GROUPED_EN.test(s)) s = s.replace(/,/g, "");
+    else if (!PLAIN.test(s)) return null;
+    var n = pyRound2(parseFloat(s));
+    return neg && n ? -n : n;
+  }
+  function realDate(y, mo, d) {
+    var leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+    return y >= 1 && mo >= 1 && mo <= 12 && d >= 1 && d <= (mo === 2 && !leap ? 28 : MONTH_DAYS[mo - 1]);
   }
   function dateDmy(v) {
     var m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec((v || "").trim());
-    if (!m) return null;
-    var d = +m[1], mo = +m[2], y = +m[3];
-    if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return null;
-    return ("000" + y).slice(-4) + "-" + ("0" + mo).slice(-2) + "-" + ("0" + d).slice(-2);
+    if (!m || !realDate(+m[3], +m[2], +m[1])) return null;
+    return m[3] + "-" + ("0" + m[2]).slice(-2) + "-" + ("0" + m[1]).slice(-2);
   }
   function domainFromUrl(v) { var m = /^(?:https?:\/\/)?(?:www\.)?([^\/\s]+)/.exec((v || "").trim().toLowerCase()); return m ? m[1] : null; }
 
