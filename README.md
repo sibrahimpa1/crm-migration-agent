@@ -31,6 +31,12 @@ The first visit starts a five-step guided tour (the Tour button replays it); `?`
 - **A load you can trust.** Companies load first, then contacts and deals, in batches. Upserts are keyed on the Zoho id, so retries after a rate limit never double a record. Every write is journaled.
 - **Reconcile and roll back.** What HubSpot holds is compared, field by field, with what the rehearsal expected; this catches the record HubSpot rejected after a clean rehearsal. Any batch can be rolled back (created records deleted, updated ones restored), but not while later batches link to it.
 
+## Formulas, golden records and going back
+
+- **Formulas.** A property can take a formula over the source fields, like `IF(EMPTY(Mobile), Phone, E164(Mobile, "31"))`. Types and field names are checked before any record is read, a trial shows the result for every record, and a formula can't loop or grow without bound (`ferry/formula.py`).
+- **Golden records.** Contacts that share an email become one, and every property is chosen by a rule (newest, oldest, longest, main record) or picked by hand, so what only the second record held is kept. Look-alikes wait for a person (`ferry/dedupe.py`).
+- **Lineage and going back.** `GET /api/records/{obj}/{id}` shows where each value came from: source field, cleanup, transform, merge and every write since. `POST /api/history/preview` works out how to put some or all records back to any point in the journal, keeping what people changed in HubSpot; `/restore` runs exactly that preview, and can itself be taken back (`ferry/history.py`).
+
 ## Cleanup before the move
 
 Each rule in `ferry/cleanup.py` proposes changes with the record, field, value before and after, and why: a doubled @ in an email, an email with capitals or spaces, a phone that has a country code but isn't in E.164 (a "(0)" trunk zero is dropped), and a description or title an old import repeated. A last name read from a first.last@ email is only *suggested* and is off by default. The preview carries a token, a hash of exactly those changes; applying a stale token is refused, so what was reviewed is what is written. The cleaned export is what the rehearsal and the load read, and the preview shows the rehearsal before and after. A cleanup withdraws an existing sign-off, can be undone (newest first) until the load starts, and is refused after it. `python -m ferry eval` includes planted dirty values with the one right fix and clean values the rules must leave alone.

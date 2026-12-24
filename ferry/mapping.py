@@ -3,6 +3,7 @@ that turn Zoho values into HubSpot values. Everything here is deterministic: the
 suggests the mapping; code decides whether it is safe."""
 import re
 
+from . import formula as F
 from .data import EXPORT, HUBSPOT, HUBSPOT_OWNERS, PIPELINE, ZOHO_FIELDS, ZOHO_OWNERS, ZOHO_STAGES
 
 OBJECTS = {"companies": "Accounts", "contacts": "Contacts", "deals": "Deals"}
@@ -60,59 +61,106 @@ def domain_from_url(v):
 
 
 # ---------------------------------------------------------------- the mapping check
-def used_values(obj, field):
+def used_values(obj, field, export):
     from collections import Counter
-    return Counter(r.get(field, "") for r in EXPORT[OBJECTS[obj]] if r.get(field, "") != "")
+    return Counter(r.get(field, "") for r in export[OBJECTS[obj]] if r.get(field, "") != "")
 
 
-def check_mapping(m):
+def check_mapping(m, export=None):
     """Returns {obj: [issue]}, plus 'stages' and 'owners'. Issue: {level, field, text, fix?}."""
-    out = {o: [] for o in OBJECTS}
+    out, export = {o: [] for o in OBJECTS}, export or EXPORT
     for obj, rows in m["fields"].items():
-        src_types, tgt = ZOHO_FIELDS[OBJECTS[obj]], HUBSPOT[obj]
-        seen = {}
+        tgt, seen = HUBSPOT[obj], {}
         for r in rows:
-            f, t, tf = r["from"], r["to"], r.get("transform", "none")
-            if f not in src_types:
-                out[obj].append({"level": "block", "field": f, "text": f"{f} isn't in the Zoho export."})
-                continue
-            if t not in tgt:
-                out[obj].append({"level": "block", "field": f, "text": f"HubSpot has no {ONE[obj]} property called {t}."})
-                continue
-            ok = COMPATIBLE.get(src_types[f], {})
-            if tgt[t]["type"] not in ok:
-                out[obj].append({"level": "block", "field": f, "text": f"A Zoho {src_types[f]} can't go into a HubSpot {tgt[t]['type']} property ({t})."})
-                continue
-            need = ok[tgt[t]["type"]]
-            if need and tf != need:
-                out[obj].append({"level": "block", "field": f, "text": f"{f} needs the {need} transform to fit {t}.", "fix": {"transform": need}})
-            if t in seen and not r.get("merge"):
-                out[obj].append({"level": "block", "field": f, "text": f"{f} and {seen[t]} both go into {t}; one would overwrite the other.",
-                                 "fix": {"suggest": _free_target(obj, t, m)}})
-            seen.setdefault(t, f)
-            if tf == "picklist":
-                vals = used_values(obj, f)
-                opts = tgt[t].get("options", [])
-                bad = {k: n for k, n in vals.items() if r.get("values", {}).get(k) not in opts}
-                if bad:
-                    out[obj].append({"level": "block", "field": f, "text": f"{len(bad)} {f} value{'s' if len(bad) != 1 else ''} with no valid {t} option: " +
-                                     ", ".join(f"{k} ({n} records)" for k, n in sorted(bad.items())) + "."})
-                if t == "hs_lead_status" and f == "Lead_Source":
-                    out[obj].append({"level": "block", "field": f, "text": "Lead source is where a lead came from; hs_lead_status is how far sales got. They mean different things.",
-                                     "fix": {"to": "lead_source"}})
-            mx = tgt[t].get("max")
-            if mx:
-                long = sum(1 for rec in EXPORT[OBJECTS[obj]] if len(rec.get(f, "")) > mx)
-                if long:
-                    out[obj].append({"level": "warn", "field": f, "text": f"{long} record{'s' if long != 1 else ''} longer than {mx} characters would be cut in {t}."})
+            out[obj] += [dict(i, to=r["to"]) for i in _check_row(obj, r, m, export, seen)]
         mapped = {r["to"] for r in rows} | set(m.get("constants", {}).get(obj, {}))
         for t, spec in tgt.items():
             if spec.get("required") and t not in mapped:
                 fix = {"constant": {t: PIPELINE["id"]}} if spec["type"] == "pipeline" else None
-                out[obj].append({"level": "block", "field": t, "text": f"Every HubSpot {ONE[obj]} needs {t}, and nothing maps to it.", "fix": fix})
+                out[obj].append({"level": "block", "field": t, "to": t, "text": f"Every HubSpot {ONE[obj]} needs {t}, and nothing maps to it.", "fix": fix})
     out["stages"] = check_stages(m["stages"])
     out["owners"] = check_owners(m["owners"], m.get("approved_owners", {}))
     return out
+
+
+def _check_row(obj, r, m, export, seen):
+    """What is wrong with one line of the mapping. `seen` holds the properties earlier lines write to."""
+    out, src_types, tgt = [], ZOHO_FIELDS[OBJECTS[obj]], HUBSPOT[obj]
+    f, t, tf = r["from"], r["to"], r.get("transform", "none")
+    if tf == "formula" and t in tgt:
+        out = _check_formula(obj, r, seen, export)
+        seen.setdefault(t, f)
+        return out
+    if f not in src_types:
+        out.append({"level": "block", "field": f, "text": f"{f} isn't in the Zoho export."})
+        return out
+    if t not in tgt:
+        out.append({"level": "block", "field": f, "text": f"HubSpot has no {ONE[obj]} property called {t}."})
+        return out
+    ok = COMPATIBLE.get(src_types[f], {})
+    if tgt[t]["type"] not in ok:
+        out.append({"level": "block", "field": f, "text": f"A Zoho {src_types[f]} can't go into a HubSpot {tgt[t]['type']} property ({t})."})
+        return out
+    need = ok[tgt[t]["type"]]
+    if need and tf != need:
+        out.append({"level": "block", "field": f, "text": f"{f} needs the {need} transform to fit {t}.", "fix": {"transform": need}})
+    if t in seen and not r.get("merge"):
+        out.append({"level": "block", "field": f, "text": f"{f} and {seen[t]} both go into {t}; one would overwrite the other.",
+                         "fix": {"suggest": _free_target(obj, t, m)}})
+    seen.setdefault(t, f)
+    if tf == "picklist":
+        vals = used_values(obj, f, export)
+        opts = tgt[t].get("options", [])
+        bad = {k: n for k, n in vals.items() if r.get("values", {}).get(k) not in opts}
+        if bad:
+            out.append({"level": "block", "field": f, "text": f"{len(bad)} {f} value{'s' if len(bad) != 1 else ''} with no valid {t} option: " +
+                             ", ".join(f"{k} ({n} records)" for k, n in sorted(bad.items())) + "."})
+        if t == "hs_lead_status" and f == "Lead_Source":
+            out.append({"level": "block", "field": f, "text": "Lead source is where a lead came from; hs_lead_status is how far sales got. They mean different things.",
+                             "fix": {"to": "lead_source"}})
+    mx = tgt[t].get("max")
+    if mx:
+        long = sum(1 for rec in export[OBJECTS[obj]] if len(rec.get(f, "")) > mx)
+        if long:
+            out.append({"level": "warn", "field": f, "text": f"{long} record{'s' if long != 1 else ''} longer than {mx} characters would be cut in {t}."})
+    return out
+
+
+def _check_formula(obj, r, seen, export):
+    """A formula has to fit the property for every record, not only in its types."""
+    f, t, spec = r["from"], r["to"], HUBSPOT[obj][r["to"]]
+
+    def issue(level, text):
+        return {"level": level, "field": f, "to": t, "text": text}
+
+    try:
+        got = F.trial(r.get("formula") or "", ZOHO_FIELDS[OBJECTS[obj]], spec, export[OBJECTS[obj]])
+    except F.FormulaError as e:
+        return [issue("block", f"{t}: {e.text}")]
+    out, bad = [], {}
+    if t in seen:
+        out.append(issue("block", f"{f} and {seen[t]} both go into {t}; one would overwrite the other."))
+    for row in got["rows"]:
+        if row["state"] == "refused" and spec["type"] == "enum":
+            bad[row["value"]] = bad.get(row["value"], 0) + 1
+    if bad:
+        out.append(issue("block", f"{len(bad)} value{'s' if len(bad) != 1 else ''} with no {t} option: " +
+                         ", ".join(f"{k} ({n} records)" for k, n in sorted(bad.items())[:6]) + "."))
+    elif got["totals"]["refused"]:
+        out.append(issue("warn", f"{got['totals']['refused']} records give a value {t} can't keep as it is."))
+    if got["totals"]["failed"]:
+        out.append(issue("warn", f"The formula can't read {got['totals']['failed']} records."))
+    return out
+
+
+def reads(row):
+    """The source fields a mapping row reads."""
+    if row.get("transform") == "formula":
+        try:
+            return F.fields_of(F.parse(row.get("formula") or ""))
+        except F.FormulaError:
+            return []
+    return [row["from"]]
 
 
 def _free_target(obj, t, m):

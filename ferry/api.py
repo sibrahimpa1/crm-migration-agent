@@ -2,6 +2,8 @@
 
     POST /api/extract, /api/rehearse, /api/matches/run        background jobs
     POST /api/mapping/fixes/{label}, /api/owners/{zoho}/approve, /api/mapping/sign-off
+    GET, PATCH /api/mapping (one change, against the version you read), POST /api/formulas/try, GET /api/duplicates
+    GET  /api/records/{obj}/{id} (where each value came from), /api/history, POST /api/history/{preview|restore}
     POST /api/matches/{record}/{merge|separate}, /api/load, /api/batches/{n}/rollback
     POST /api/cutover/delta, /api/cutover/conflicts/{key}/{source|hubspot}
     POST /api/load/{pause|resume}
@@ -25,7 +27,7 @@ try:
 except ImportError:
     FastAPI = None
 
-from .migration import MigrationError
+from .migration import MigrationError, version
 from .platform.auth import Forbidden
 from .platform.jobs import Permanent, Worker
 from .platform.store import SCHEMA_VERSION
@@ -169,6 +171,40 @@ def make_app(svc=None, work=False):
     def fix(label: str, who: str = Depends(actor)):
         guard(svc.edit_mapping, who, label)
         return {"version": svc.snapshot()["version"]}
+
+    @app.get("/api/mapping")
+    def mapping(who: str = Depends(actor)):
+        read(who)
+        return {"version": version(svc.mig.m), "mapping": svc.mig.m, "issues": svc.mig.issues(), "approval": svc.mig.approval}
+
+    @app.patch("/api/mapping")
+    def change(body: dict = Body(...), who: str = Depends(actor)):
+        return guard(svc.change_mapping, who, body.get("change"), body.get("version"))
+
+    @app.post("/api/formulas/try")
+    def try_formula(body: dict = Body(...), who: str = Depends(actor)):
+        return guard(svc.try_formula, who, body.get("obj"), body.get("to"), body.get("formula"))
+
+    @app.get("/api/duplicates")
+    def duplicates(who: str = Depends(actor)):
+        return guard(svc.duplicates, who)
+
+    @app.get("/api/records/{obj}/{record}")
+    def record(obj: str, record: str, who: str = Depends(actor)):
+        return guard(svc.lineage, who, obj, record)
+
+    @app.post("/api/history/preview")
+    def restore_preview(body: dict = Body(...), who: str = Depends(actor)):
+        return guard(svc.restore_preview, who, body.get("to"), body.get("scope"), body.get("people", "keep"), body.get("linked", False))
+
+    @app.post("/api/history/restore")
+    def restore(body: dict = Body(...), who: str = Depends(actor)):
+        return guard(svc.restore, who, body.get("token"), body.get("to"), body.get("scope"), body.get("people", "keep"), body.get("linked", False))
+
+    @app.get("/api/history")
+    def history(after: int = 0, limit: int = 100, who: str = Depends(actor)):
+        read(who)
+        return [e for e in svc.s.events() if e["seq"] > after][:max(1, min(limit, 500))]
 
     @app.post("/api/owners/{zoho_owner}/approve")
     def owner(zoho_owner: str, body: dict = Body(...), who: str = Depends(actor)):

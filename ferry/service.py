@@ -31,12 +31,16 @@ import threading
 from . import cleanup as CL
 from . import cutover as CU
 from . import watch as W
+from . import dedupe as DD
+from . import edits as ED
 from . import fixes
+from . import formula as F
+from . import history as HI
 from . import matching as MT
 from . import sources as SRC
-from .data import EXPORT, HUBSPOT_OWNERS, ZOHO_FIELDS, ZOHO_OWNERS
+from .data import EXPORT, HUBSPOT, HUBSPOT_OWNERS, ZOHO_FIELDS, ZOHO_OWNERS
 from .evals import RECORDED
-from .mapping import blocking
+from .mapping import OBJECTS, blocking
 from .migration import Migration, MigrationError, MockHubSpot, RateLimited, version
 from .platform.adapters import Mock
 from .platform.audit import Audit
@@ -47,7 +51,7 @@ from .platform.ratelimit import RateLimiter
 from .platform import csvsafe, outbound
 from .platform import webhooks as WH
 from .platform.store import Store
-from .rehearse import ORDER, convert, rehearse
+from .rehearse import ORDER, rehearse
 
 log = logging.getLogger("ferry")
 
@@ -219,6 +223,7 @@ class Service:
         """Everything held in memory, rebuilt from the store: the decisions from the operations log, in
         order and without auditing them again, and the mock HubSpot from the journal."""
         self.mig = Migration(RECORDED, hub=self.hub)
+        self.mig.export = self.export
         self.decisions, self.conflicts, self._export = {}, {}, None
         self.hub.reset()
         for e in self.s.events():
@@ -228,6 +233,8 @@ class Service:
             p = o["payload"]
             if o["kind"] == "mapping.edit":
                 self.mig.edit("nina", dict(fixes.ALL)[p["label"]], p["label"])
+            elif o["kind"] == "mapping.change":
+                self.mig.edit("nina", lambda m, c=p["change"]: ED.apply(m, c), "change")
             elif o["kind"] == "owner.approve":
                 self.mig.approve_owner("omar", p["zoho"], p["hubspot"])
             elif o["kind"] == "sign_off":
@@ -238,6 +245,8 @@ class Service:
                 self.decisions[p["record"]] = p["action"]
             elif o["kind"] == "conflict.decide":
                 self.conflicts[p["key"]] = p["keep"]
+            elif o["kind"] == "load.taken_back":
+                self.conflicts = {}
         if ops:
             log.info("replayed", extra={"ctx": {"ops": len(ops)}})
 
@@ -335,6 +344,46 @@ class Service:
         self._do(who, "mapping.edit", f"mapping:{version(self.mig.m)}", {"fix": label, "sign_off_withdrawn": had})
 
     @decision
+    def change_mapping(self, who, change, expect=None):
+        """Any one change to the mapping (see edits.py). `expect` is the version the caller was looking
+        at: if somebody changed the mapping in between, nothing is written over."""
+        self._need(who, "mapping.edit", "mapping")
+        self._not_while_loading()
+        now = version(self.mig.m)
+        if expect is not None and expect != now:
+            raise ValueError(f"The mapping changed since you opened it (it is {now} now). Look at it again.")
+        if not isinstance(change, dict):
+            raise ValueError("Send one change.")
+        trial = copy.deepcopy(self.mig.m)
+        ED.apply(trial, change)
+        had = bool(self.mig.approval)
+        if version(trial) == now:
+            return {"version": now, "sign_off_withdrawn": False}
+        self.mig.edit("nina", lambda m: ED.apply(m, change), "change")
+        self.s.op(who, "mapping.change", {"change": change})
+        self._do(who, "mapping.edit", f"mapping:{version(self.mig.m)}", {"change": change, "sign_off_withdrawn": had})
+        return {"version": version(self.mig.m), "sign_off_withdrawn": had}
+
+    @reading
+    def try_formula(self, who, obj, to, src):
+        """A formula on every record of the export, without saving it."""
+        self._need(who, "read", "formula")
+        if not all(isinstance(x, str) for x in (obj, to, src)) or obj not in OBJECTS or to not in HUBSPOT[obj]:
+            raise ValueError("Name the object, the property and the formula.")
+        try:
+            return F.trial(src, ZOHO_FIELDS[OBJECTS[obj]], HUBSPOT[obj][to], self.export()[OBJECTS[obj]])
+        except F.FormulaError as e:
+            return {"error": e.text, "at": e.at}
+
+    @reading
+    def duplicates(self, who):
+        self._need(who, "read", "duplicates")
+        r = self._rehearsal()
+        gold = {x["id"]: x["golden"] for x in r["objects"]["contacts"] if x.get("golden")}
+        return {"groups": [dict(g, golden={c[0]: gold.get(c[0], {}) for c in g["merged"]}) for g in r["duplicates"]], "rules": DD.RULES,
+                "default": DD.DEFAULT_RULE}
+
+    @decision
     def approve_owner(self, who, zoho_owner, hub_owner):
         self._need(who, "owners.approve", f"owner:{zoho_owner}")
         if zoho_owner not in ZOHO_OWNERS or hub_owner not in HUBSPOT_OWNERS:
@@ -390,6 +439,9 @@ class Service:
     def sign_off(self, who):
         self._need(who, "mapping.signoff", "mapping")
         self._not_while_loading()
+        clash = DD.problems(self._rehearsal()["duplicates"])
+        if clash:
+            raise ValueError(clash[0])
         a = self.mig.sign_off("omar")
         self.s.op(who, "sign_off", {"version": a["version"]})
         self._do(who, "mapping.signed_off", f"mapping:{a['version']}")
@@ -563,13 +615,90 @@ class Service:
             raise ValueError(f"{', '.join(touched[:5])}{' and others' if len(touched) > 5 else ''} changed after this batch was written; rolling it back would lose those changes.")
         return mine[::-1]
 
+    # ---------------------------------------------------------------- history: where a value came from, and going back
+    @reading
+    def lineage(self, who, obj, zid):
+        self._need(who, "read", f"record:{zid}")
+        if obj not in OBJECTS:
+            raise KeyError(obj)
+        rows = rehearse(self._loaded(), self.export())["objects"][obj]
+        out = HI.lineage(self._loaded(), EXPORT, sorted(self.s.list("cleanup", status="applied"), key=lambda c: c["n"]), rows, self.s.events(), obj, zid)
+        if not out["exists"] and not out["writes"] and zid not in {r["id"] for r in rows}:
+            raise KeyError(zid)
+        return out
+
+    def _restore_plan(self, to, scope, people, linked):
+        scope = scope or {}
+        names = lambda v, allowed: v is None or (isinstance(v, list) and all(isinstance(x, str) and (allowed is None or x in allowed) for x in v))  # noqa: E731
+        props = {p for o in HUBSPOT.values() for p in o}
+        if not isinstance(to, int) or isinstance(to, bool) or to < 0 or people not in ("keep", "undo") or not isinstance(scope, dict) \
+                or set(scope) - {"objects", "records", "owner", "props"} or not names(scope.get("objects"), OBJECTS) \
+                or not names(scope.get("records"), None) or not names(scope.get("props"), props) or scope.get("owner") not in (None, *HUBSPOT_OWNERS):
+            raise ValueError("Give a journal entry to go back to and a scope of objects, records, props or one owner.")
+        return HI.plan(self.s.events(), to, scope, people, bool(linked))
+
+    @reading
+    def restore_preview(self, who, to, scope=None, people="keep", linked=False):
+        self._need(who, "read", "history")
+        return self._restore_plan(to, scope, people, linked)
+
+    @decision
+    def restore(self, who, token, to, scope=None, people="keep", linked=False):
+        """Put the records in scope back to how they were, exactly as previewed."""
+        self._need(who, "batch.rollback", f"journal:{to}")
+        if self._load_state() in ("running", "paused"):
+            raise ValueError("Wait for the load to finish, or for its last batch.")
+        p = self._restore_plan(to, scope, people, linked)
+        if p["token"] != token:
+            self.audit.record(who, "restore.refused", f"journal:{to}", {"why": "stale preview"}, role=USERS[who]["role"])
+            raise ValueError("HubSpot changed since this preview. Look at it again and run that.")
+        if p["broken"]:
+            raise ValueError(f"{len(p['broken'])} records would keep a link to an archived company. Include the linked records.")
+        if not p["actions"]:
+            raise ValueError("Nothing in this scope changed since then.")
+        ref = f"to-{to}-from-{p['last']}"
+        for a in p["actions"]:
+            self._write(who, "restore", ref, a["obj"], a["id"], None if a["do"] == "archive" else {k: v[1] for k, v in a["changes"].items()})
+        for b in self.s.list("batches", status="written"):
+            if all(self._taken_back(e) for e in self.s.events(cause="load", ref=f"{b['run']}:{b['n']}")):
+                self.s.put("batches", str(b["n"]), dict(self._plain(b), rolled_back=True), status="rolled back")
+        if self.s.setting("watch_baseline") is not None:       # taken back on purpose: not drift
+            touched = {(a["obj"], a["id"]) for a in p["actions"]}
+            diff = W.diff(self._loaded(), self._source_now(), self.hub.objects)
+            self.s.set_setting("watch_baseline", sorted(set(self.s.setting("watch_baseline")) | {k for k, d in diff.items() if (d["obj"], d["id"]) in touched}))
+        if self._load_state() is None:                         # the whole load is gone: a new one starts clean
+            self._forget_cutover()
+            self.s.op(who, "load.taken_back", {})
+        n = {k: sum(1 for a in p["actions"] if a["do"] == k) for k in ("archive", "restore", "create")}
+        self._do(who, "restored", f"journal:{to}", dict(n, kept=len(p["kept"])))
+        return dict(n, kept=len(p["kept"]))
+
+    def _ref(self, key):
+        """The journal keeps one entry per cause, ref and record, so what follows a second load gets its own refs."""
+        run = self.s.get("runs", "load")["run"]
+        return key if run == 1 else f"{key}@{run}"
+
+    def _taken_back(self, e):
+        now = self.hub.objects[e["obj"]].get(e["record"])
+        return now is None if e["op"] == "create" else now is not None and all(now.get(p) == old for p, (old, _) in e["changes"].items())
+
+    def _forget_cutover(self):
+        """What the delta and the watch did belongs to the load that was taken back."""
+        self.conflicts = {}
+        for i in self.s.list("delta"):
+            if i["kind"] != "backsync":                        # the source has those records now; a second write-back would double them
+                self.s.put("delta", i["key"], self._plain(i), status="taken back")
+        for e in self.s.list("source_edits"):
+            self.s.put("source_edits", e["key"], self._plain(e), status="received")
+        self.s.set_setting("watch_baseline", None)
+
     # ---------------------------------------------------------------- cutover
     @decision
     def run_delta(self, who):
         self._need(who, "cutover.run", "delta")
         self._after_load()
         self._do(who, "delta.requested", "cutover")
-        return self._queue("delta.run", {}, f"delta:{self.s.setting('freeze_at')}", who)
+        return self._queue("delta.run", {}, f"delta:{self.s.setting('freeze_at')}:{self.s.get('runs', 'load')['run']}", who)
 
     def _after_load(self):
         if self._load_state() != "done":
@@ -581,13 +710,13 @@ class Service:
     def _delta(self):
         out = {"update": 0, "create": 0, "conflict": 0, "kept": 0, "writeback": 0}
         for key, i in self._items().items():
-            if self.s.get("delta", key):
+            if (self.s.get("delta", key) or {"_status": "taken back"})["_status"] != "taken back":
                 continue                              # a repeated run leaves what is done or decided alone
             if i["kind"] == "update" and i["id"] not in self.hub.objects[i["obj"]]:
                 self.s.put("delta", key, i, status="not in HubSpot")
                 continue
             if i["kind"] in ("update", "create"):
-                self._write(i["by"], "delta", key, i["obj"], i["id"], i["props"] if i["kind"] == "create" else i["values"])
+                self._write(i["by"], "delta", self._ref(key), i["obj"], i["id"], i["props"] if i["kind"] == "create" else i["values"])
                 self.s.put("delta", key, i, status="applied")
             elif i["kind"] == "conflict":
                 self._open_conflict(i)
@@ -625,12 +754,12 @@ class Service:
         self.conflicts[key] = keep
         self.s.op(who, "conflict.decide", {"key": key, "keep": keep})
         self._do(who, "conflict.decided", key, {"keep": keep})
-        return self._queue("delta.apply", {"key": key}, f"apply:{key}:{keep}", who)
+        return self._queue("delta.apply", {"key": key}, f"apply:{key}:{keep}:{self.s.get('runs', 'load')['run']}", who)
 
     def _apply(self, key):
         i = dict(self._plain(self.s.get("delta", key)), keep=self.conflicts[key])
         if i["keep"] == "source" and i["id"] in self.hub.objects[i["obj"]]:
-            self._write("system", "conflict", key, i["obj"], i["id"], {i["prop"]: i["source"]})
+            self._write("system", "conflict", self._ref(key), i["obj"], i["id"], {i["prop"]: i["source"]})
         self.s.put("delta", key, i, status="kept " + i["keep"])
         return {"kept": i["keep"]}
 
@@ -747,8 +876,8 @@ class Service:
         return {"event_id": eid, "source": src, "obj": obj, "id": zid, "changes": changes, "at": at, "by": by if short(by, 120) else None}
 
     def _source_now(self):
-        edits = [{"obj": c["obj"], "id": c["id"], "changes": {c["field"]: c["value"]}} for c in CU.CHANGES]
-        edits += [{"obj": e["obj"], "id": e["id"], "changes": e["changes"]} for e in sorted(self.s.list("source_edits"), key=lambda e: e["seq"])]
+        edits = [{"obj": c["obj"], "id": c["id"], "changes": {c["field"]: c["value"]}, "at": c["at"]} for c in CU.CHANGES]
+        edits += [{"obj": e["obj"], "id": e["id"], "changes": e["changes"], "at": e.get("at")} for e in sorted(self.s.list("source_edits"), key=lambda e: e["seq"])]
         deleted = {}
         for d in self.s.list("source_deletes"):
             deleted.setdefault(d["obj"], set()).add(d["id"])
@@ -766,19 +895,23 @@ class Service:
         """Carry one source change to HubSpot: the changed properties only, newest change last, and a
         property somebody edited in HubSpot becomes a conflict instead of being written over."""
         obj, zid, m = edit["obj"], edit["id"], self._loaded()
+        now = self._source_now()
+        if obj == "contacts" and zid not in self.hub.objects[obj]:       # merged into another record: that one carries the change
+            row = next((r for r in rehearse(m, now)["objects"][obj] if r["id"] == zid), {})
+            zid = row.get("merged_into", zid)
         if zid not in self.hub.objects[obj]:
             return {"synced": False, "why": "not in HubSpot yet; the load or the delta carries it"}
         fields = {}
         for f, v in edit["changes"].items():
-            newer = [e for e in self.s.list("source_edits") if e["key"] != edit["key"] and (e["obj"], e["id"]) == (obj, zid) and f in e["changes"]
+            newer = [e for e in self.s.list("source_edits") if e["key"] != edit["key"] and (e["obj"], e["id"]) == (obj, edit["id"]) and f in e["changes"]
                      and e["_status"] in ("synced", "conflict") and (e["at"] or "") > (edit["at"] or "")]
             if not newer:
                 fields[f] = v
-        rec = next((r for r in self._source_now()[SRC.KEY[obj]] if r["id"] == zid), None)
+        rec = next((r for r in now[SRC.KEY[obj]] if r["id"] == edit["id"]), None)
         if rec is None or not fields:
             self.s.put("source_edits", edit["key"], self._plain(edit), status="superseded")
             return {"synced": False, "why": "a newer change is already in HubSpot" if rec else "the record was deleted in the source"}
-        props, _ = convert(obj, dict(rec, **fields), m)
+        props = next(r for r in rehearse(m, now)["objects"][obj] if r["id"] == zid)["props"]
         values = {t: props.get(t) for f in fields for t in CU.targets(m, obj, f)}
         clash = {t: e for t, e in ((t, self._edited_by_person(obj, zid, t)) for t in values) if e and values[t] != self.hub.objects[obj][zid].get(t)}
         for t, e in clash.items():
@@ -786,7 +919,7 @@ class Service:
                                  "hubspot": self.hub.objects[obj][zid].get(t), "source_by": edit["by"], "source_at": edit["at"],
                                  "hub_by": e["actor"], "hub_at": e["ref"].rsplit(":", 1)[0], "keep": None})
         if values:
-            self._write(edit["by"] or "source", "notification", edit["key"], obj, zid, values)
+            self._write(edit["by"] or "source", "notification", self._ref(edit["key"]), obj, zid, values)
         self.s.put("source_edits", edit["key"], dict(self._plain(edit), synced=values), status="conflict" if clash else "synced")
         return {"synced": bool(values), "properties": sorted(values), **({"conflicts": sorted(clash)} if clash else {})}
 
@@ -846,13 +979,12 @@ class Service:
         if action == "sync" and d["kind"] == "changed":
             self._write(who, "drift", ref, obj, zid, {d["prop"]: d["source"]})
         elif action == "sync":
-            rec = next((r for r in self._source_now()[SRC.KEY[obj]] if r["id"] == zid), None)
-            if rec is None:
+            row = next((r for r in rehearse(self._loaded(), self._source_now())["objects"][obj] if r["id"] == zid), None)
+            if row is None or row.get("merged_into"):
                 raise ValueError("The source no longer has this record. Run the watch again.")
-            props, probs = convert(obj, rec, self._loaded())
-            if any(p["level"] == "error" for p in probs):
-                raise ValueError("HubSpot would refuse this record: " + next(p["text"] for p in probs if p["level"] == "error"))
-            self._write(who, "drift", ref, obj, zid, props)
+            if row["status"] == "error":
+                raise ValueError("HubSpot would refuse this record: " + next(p["text"] for p in row["problems"] if p["level"] == "error"))
+            self._write(who, "drift", ref, obj, zid, row["props"])
         elif action == "archive":
             self._write(who, "drift", ref, obj, zid, None)
         else:

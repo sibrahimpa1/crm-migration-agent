@@ -14,7 +14,7 @@ from __future__ import annotations
 import copy
 
 from .mapping import OBJECTS
-from .rehearse import ORDER, convert
+from .rehearse import ORDER, rehearse
 
 # Changes made in the source whose notifications never arrived, and a deletion (no notification at all).
 SILENT = [
@@ -35,11 +35,13 @@ def source_now(export, edits, deleted, created=()):
     out = copy.deepcopy(export)
     for c in created:
         out[OBJECTS[c["obj"]]].append(copy.deepcopy(c["record"]))
-    for e in edits:
+    for e in sorted(edits, key=lambda e: e.get("at") or ""):      # the newest change wins, whenever it arrived
         key = OBJECTS[e["obj"]]
         rec = next((r for r in out[key] if r["id"] == e["id"]), None)
         if rec is not None:
             rec.update(e["changes"])
+            if e.get("at") and "Modified" in rec:
+                rec["Modified"] = e["at"]
     for obj, ids in deleted.items():
         out[OBJECTS[obj]] = [r for r in out[OBJECTS[obj]] if r["id"] not in ids]
     return out
@@ -47,12 +49,14 @@ def source_now(export, edits, deleted, created=()):
 
 def diff(m, source, hub_objects):
     """{key: item} for every difference between the source (through the mapping) and HubSpot."""
-    out = {}
+    out, expected = {}, rehearse(m, source)["objects"]
     for obj in ORDER:
         recs = {r["id"]: r for r in source[OBJECTS[obj]]}
         got = hub_objects[obj]
-        for zid, rec in recs.items():
-            props, _ = convert(obj, rec, m)
+        for row in expected[obj]:
+            zid, props = row["id"], row["props"]
+            if row.get("merged_into"):
+                continue
             if zid not in got:
                 out[f"{obj}:{zid}"] = {"key": f"{obj}:{zid}", "obj": obj, "id": zid, "kind": "missing", "source": None, "hubspot": None}
                 continue

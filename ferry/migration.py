@@ -50,7 +50,7 @@ class MockHubSpot:
 
 
 def version(m):
-    return hashlib.sha1(json.dumps({k: m[k] for k in ("fields", "stages", "owners", "constants", "approved_owners", "fill_empty") if k in m}, sort_keys=True).encode()).hexdigest()[:8]
+    return hashlib.sha1(json.dumps({k: m[k] for k in ("fields", "stages", "owners", "constants", "approved_owners", "fill_empty", "dedupe") if k in m}, sort_keys=True).encode()).hexdigest()[:8]
 
 
 class Migration:
@@ -58,9 +58,10 @@ class Migration:
         self.m = copy.deepcopy(mapping)
         self.hub = hub or MockHubSpot()
         self.approval, self.batches, self.log = None, [], []
+        self.export = None                       # a function giving the cleaned export; the raw one without it
 
     def issues(self):
-        return M.check_mapping(self.m)
+        return M.check_mapping(self.m, self.export() if self.export else None)
 
     def edit(self, who, fn, what):
         if PEOPLE[who]["role"] != "operator":

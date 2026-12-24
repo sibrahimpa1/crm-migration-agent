@@ -1,7 +1,36 @@
-// node tests/parity.js in.json out.json: web/engine.js on the mappings tests/test_parity.py writes.
+// node tests/parity.js in.json out.json: the page's own code (web/*.js) on the cases the tests write.
 const fs = require("fs");
-const E = require("../web/engine.js");
+const F = require("../web/formula.js"), E = require("../web/engine.js"), MV = require("../web/move.js");
 const [cin, cout] = process.argv.slice(2);
-const { D, mappings } = JSON.parse(fs.readFileSync(cin, "utf8"));
+const { D, mappings = [], formulas = [], edits = [], scenario } = JSON.parse(fs.readFileSync(cin, "utf8"));
 E.init(D);
-fs.writeFileSync(cout, JSON.stringify(mappings.map((m) => ({ issues: E.checkMapping(m), rehearsal: E.rehearse(m) }))));
+MV.init(D);
+
+const trial = (c) => {
+  try { return F.trial(c.src, c.fields, c.spec, c.records); } catch (e) { if (!e.formula) throw e; return { error: e.text, at: e.at }; }
+};
+const edited = (list) => {
+  const m = JSON.parse(JSON.stringify(D.recorded));
+  const refused = list.map((c) => { try { E.edit(m, c); return null; } catch (e) { if (!e.edit) throw e; return e.message; } });
+  return { m, refused, version: E.version(m) };
+};
+const play = ({ mapping, decisions, size, clock, steps }) => {
+  const mv = new MV.Move(() => clock), out = [];
+  for (const [what, ...a] of steps) {
+    let r = null;
+    try {
+      if (what === "load") { mv.start(a[0], mapping, D.export, decisions, size); while (mv.run.state === "running") mv.step(); }
+      else if (what === "restore") { r = mv.restorePlan(a[1], a[2], a[3], a[4]); mv.restore(a[0], r); }
+      else if (what === "plan") r = mv.restorePlan(...a);
+      else if (what === "lineage") r = mv.lineage(D.export, [], ...a);
+      else if (what === "reconcile") r = mv.reconcile();
+      else mv[what](...a);
+    } catch (e) { if (!e.refused) throw e; r = "refused"; }
+    out.push(r);
+  }
+  return { out, events: mv.events, hub: mv.hub, delta: mv.delta, drifts: mv.drifts, state: mv.state(), rolled: mv.batches.filter((b) => b.rolled_back).map((b) => b.n) };
+};
+fs.writeFileSync(cout, JSON.stringify({
+  mappings: mappings.map((m) => ({ issues: E.checkMapping(m), rehearsal: E.rehearse(m), version: E.version(m), matches: MV.match(E.rehearse(m), D.export, {}) })),
+  formulas: formulas.map(trial), edits: edits.map(edited), scenario: scenario ? play(scenario) : null,
+}));

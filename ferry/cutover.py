@@ -12,7 +12,7 @@ old CRM until the freeze and in HubSpot after the load, so both sides change.
 from __future__ import annotations
 
 from .data import EXPORT, HUBSPOT, ZOHO_OWNERS
-from .mapping import OBJECTS
+from .mapping import OBJECTS, reads
 from .rehearse import convert
 
 SNAPSHOT_AT = "2026-12-01T09:00"
@@ -39,7 +39,7 @@ REQUIRED = {"Accounts": ["Account_Name"], "Contacts": ["Last_Name"], "Deals": ["
 
 def targets(m, obj, field):
     """Every HubSpot property that reads this source field."""
-    return [r["to"] for r in m["fields"][obj] if r["from"] == field and r["to"] in HUBSPOT[obj]]
+    return [r["to"] for r in m["fields"][obj] if field in reads(r) and r["to"] in HUBSPOT[obj]]
 
 
 def plan(m, changes=CHANGES, new=NEW, hub_edits=HUB_EDITS, hub_created=HUB_CREATED, decisions=None, export=None):
@@ -80,7 +80,7 @@ def to_source(obj, props, m):
     rec, problems = {}, []
     for r in m["fields"][obj]:
         t, tf = r["to"], r.get("transform", "none")
-        if t not in props or t not in HUBSPOT[obj]:
+        if t not in props or t not in HUBSPOT[obj] or tf == "formula":     # a formula has no way back
             continue
         v = props[t]
         if tf == "picklist":

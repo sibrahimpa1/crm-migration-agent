@@ -111,7 +111,31 @@ def build_export(seed=11):
         deals.append({"id": f"D{i:03d}", "Deal_Name": f"{a['Account_Name']} · {rnd.choice(['Tool fleet', 'Service plan', 'Safety kit', 'Rental'])}",
                       "Amount": euro(rnd.randint(20, 400) * 100, rnd), "Closing_Date": close, "Stage": st, "Description": "",
                       "Owner": a["Owner"] if i % 11 else "z5", "Account_ID": a["id"] if i % 19 else "A999"})
+    _people_entered_twice(contacts)
     return {"Accounts": accounts, "Contacts": contacts, "Deals": deals}
+
+
+def _people_entered_twice(contacts):
+    """When each contact was last edited, and what the second entries of the same person hold: some of
+    it newer, some older, some only there."""
+    rnd = random.Random(29)
+    by = {c["id"]: c for c in contacts}
+    for c in contacts:
+        c["Modified"] = f"2026-{rnd.randint(2, 10):02d}-{rnd.randint(1, 28):02d}"
+    second = {
+        "C021": {"Title": "Assistant Buyer", "Modified": "2024-05-14"},
+        "C076": {"Title": "Head of Purchasing", "Phone": "+31 10 115 9660", "Modified": "2026-11-12"},
+        "C077": {"Title": "Site Supervisor", "Mobile": "+31 6 55120934", "Modified": "2025-02-03"},
+        "C078": {"Owner": "z2", "Lead_Source": "Referral", "Modified": "2026-10-30"},
+        "C079": {"Title": "Purchasing Director", "Lead_Source": "Trade Show", "Modified": "2026-11-20"},
+        "C080": {"Email": by["C080"]["Email"].upper(), "Title": "Operations Manager", "Modified": "2025-09-09"},
+        # the same person under another spelling, and two people with one name
+        "C004": {"First_Name": "H.", "Last_Name": "Khan", "Email": "h.khan@graniteindustrial02.example", "Mobile": "+31 6 40117725", "Modified": "2026-08-17"},
+        "C013": {"First_Name": "Zoe", "Last_Name": "Yilmas", "Email": "", "Mobile": by["C012"]["Mobile"], "Modified": "2025-06-21"},
+        "C064": {"First_Name": "Marco", "Last_Name": "Moreau", "Email": "m.moreau@alderhardware33.example", "Title": "Site Manager"},
+    }
+    for cid, values in second.items():
+        by[cid].update(values)
 
 
 EXPORT = build_export()

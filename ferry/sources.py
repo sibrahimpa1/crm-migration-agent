@@ -102,7 +102,8 @@ def render(source, export=EXPORT):
                            "Description": a["Description"], "OwnerId": SF_USERS[a["Owner"]]} for a in export["Accounts"]]
         out["Contact"] = [{"Id": idm[c["id"]], "Email": c["Email"] if _EMAIL_OK.match(c["Email"] or "") else None, "FirstName": c["First_Name"],
                            "LastName": c["Last_Name"], "Phone": c["Phone"], "MobilePhone": c["Mobile"] or None, "Title": c["Title"][:128],
-                           "LeadSource": c["Lead_Source"], "OwnerId": SF_USERS[c["Owner"]], "AccountId": idm[c["Account_ID"]]} for c in export["Contacts"]]
+                           "LeadSource": c["Lead_Source"], "OwnerId": SF_USERS[c["Owner"]], "AccountId": idm[c["Account_ID"]],
+                           "LastModifiedDate": c["Modified"] + "T00:00:00.000+0000"} for c in export["Contacts"]]
         out["Opportunity"] = [{"Id": idm[d["id"]], "Name": d["Deal_Name"], "Amount": _num(d["Amount"]), "CloseDate": _iso(d["Closing_Date"]),
                                "StageName": d["Stage"], "Description": d["Description"] or None, "OwnerId": SF_USERS[d["Owner"]],
                                "AccountId": idm[d["Account_ID"]]} for d in export["Deals"]]
@@ -115,7 +116,7 @@ def render(source, export=EXPORT):
                        "email": [{"value": c["Email"], "primary": True, "label": "work"}] if c["Email"] else [],
                        "phone": [{"value": c["Phone"], "label": "work"}] + ([{"value": c["Mobile"], "label": "mobile"}] if c["Mobile"] else []),
                        "job_title": c["Title"], "d9e0_lead_source": PD_OPTIONS["Lead_Source"][c["Lead_Source"]], "owner_id": PD_USERS[c["Owner"]],
-                       "org_id": idm[c["Account_ID"]]} for c in export["Contacts"]]
+                       "org_id": idm[c["Account_ID"]], "update_time": c["Modified"] + " 00:00:00"} for c in export["Contacts"]]
     deals = []
     for d in export["Deals"]:
         st = d["Stage"]
@@ -147,7 +148,7 @@ def normalize(source, native):
                           "Annual_Revenue": _amount(a["AnnualRevenue"]), "Billing_City": a["BillingCity"] or "", "Billing_Country": a["BillingCountry"] or "",
                           "Description": a["Description"] or "", "Owner": _owner(source, a["OwnerId"])} for a in native["Account"]],
             "Contacts": [{"id": c["Id"], "Email": c["Email"] or "", "First_Name": c["FirstName"] or "", "Last_Name": c["LastName"] or "", "Phone": c["Phone"] or "",
-                          "Mobile": c["MobilePhone"] or "", "Title": c["Title"] or "", "Lead_Source": c["LeadSource"] or "", "Owner": _owner(source, c["OwnerId"]),
+                          "Mobile": c["MobilePhone"] or "", "Title": c["Title"] or "", "Lead_Source": c["LeadSource"] or "", "Owner": _owner(source, c["OwnerId"]), "Modified": c["LastModifiedDate"][:10],
                           "Account_ID": c["AccountId"]} for c in native["Contact"]],
             "Deals": [{"id": d["Id"], "Deal_Name": d["Name"], "Amount": _amount(d["Amount"]), "Closing_Date": _dmy(d["CloseDate"]), "Stage": d["StageName"],
                        "Description": d["Description"] or "", "Owner": _owner(source, d["OwnerId"]), "Account_ID": d["AccountId"]} for d in native["Opportunity"]],
@@ -168,7 +169,7 @@ def normalize(source, native):
         "Contacts": [{"id": c["id"], "Email": next((e["value"] for e in c["email"] if e.get("primary")), ""), "First_Name": c["first_name"] or "",
                       "Last_Name": c["last_name"] or "", "Phone": next((p["value"] for p in c["phone"] if p["label"] == "work"), ""),
                       "Mobile": next((p["value"] for p in c["phone"] if p["label"] == "mobile"), ""), "Title": c["job_title"] or "",
-                      "Lead_Source": opt["Lead_Source"][c["d9e0_lead_source"]], "Owner": _owner(source, c["owner_id"]), "Account_ID": c["org_id"]}
+                      "Lead_Source": opt["Lead_Source"][c["d9e0_lead_source"]], "Owner": _owner(source, c["owner_id"]), "Modified": c["update_time"][:10], "Account_ID": c["org_id"]}
                      for c in native["persons"]],
         "Deals": deals,
     }
