@@ -1,19 +1,22 @@
-/* The header is the crossing itself: Zoho on one shore, HubSpot on the other, four stops between them. */
+/* The sidebar, the routes, the demo at a later point, and the keyboard. */
 (function () {
   "use strict";
   var U = UI, S = U.S, D = U.D, E = U.E, esc = U.esc, n = U.n, $ = U.$;
   function stops() {
     var st = S.mv.state(), mv = S.mv, todo = S.openMatches.length + S.openDup.length, next = st === "running" || st === "paused" ? mv.next() : null;
     var open = mv.drifts.filter((d) => d.status === "open").length + (mv.delta || []).filter((d) => d.status === "needs a decision").length;
-    return [["map", "Map", S.blocks.length ? S.blocks.length + " to fix" : "Ready", !S.blocks.length], ["rehearse", "Rehearse", st ? "Done" : todo ? todo + " to decide" : S.fails ? S.fails + (S.accept ? " left behind" : " would fail") : "Ready", st || !S.blocks.length && !todo],
-      ["move", "Move", next ? "Batch " + (next.n - mv.run.first + 1) + " of " + mv.run.chunks.length : st === "done" ? "Loaded" : S.approval ? "Signed off" : "Not signed off", st === "done"],
-      ["watch", "Watch", st !== "done" ? "After the load" : open ? open + " to decide" : mv.baseline ? "In step" : "Ready", st === "done" && mv.baseline && !open]];
+    /* view, label, icon, how many wait, what the number means, done */
+    return [["map", "Map", "waypoints", S.blocks.length, "to fix", !S.blocks.length], ["rehearse", "Rehearse", "flask-conical", st ? 0 : todo, "to decide", !!st || !S.blocks.length && !todo],
+      ["move", "Move", "ship", next ? next.n - mv.run.first + 1 + "/" + mv.run.chunks.length : 0, "batches", st === "done"], ["watch", "Watch", "radar", open, "to decide", st === "done" && !!mv.baseline && !open]];
   }
   U.shell = function () {
-    var s = stops(), u = D.svc.users[S.user], done = 0; while (done < 4 && s[done][3]) done++;
-    $("#route").innerHTML = s.map((x, i) => `<li class="${x[3] ? "done" : ""}${i < done ? " past" : ""}"><a href="#${x[0] === "map" ? "map/companies" : x[0]}" id="nav-${x[0]}"${S.view === x[0] ? ' aria-current="page"' : ""}><b>${x[1]}</b><span>${x[2]}</span></a></li>`).join("");
-    $("#who").innerHTML = `<b>${esc(u.name)}</b><span>${esc(u.role)}</span>`; $("#set").toggleAttribute("aria-current", S.view === "settings");
-    document.title = { map: "Map", rehearse: "Rehearse", move: "Move", watch: "Watch", settings: "Settings" }[S.view] + " | Ferry";
+    var s = stops(), u = D.svc.users[S.user], done = 0; while (done < 4 && s[done][5]) done++;
+    var link = (v, label, icon, extra) => `<a href="#${v === "map" ? "map/companies" : v}" id="nav-${v}"${S.view === v ? ' aria-current="page"' : ""}>${U.tile(icon)}${label}${extra}</a>`;
+    $("#nav").innerHTML = link("overview", "Overview", "layout-dashboard", "") + s.map((x, i) => link(x[0], x[1], x[2], x[3] ? `<span class="count${x[0] === "map" ? " bad" : ""}" title="${x[3]} ${x[4]}">${x[3]}</span>` : i < done ? `<span class="count good" title="Done">${U.icon("check")}</span>` : "")).join("");
+    $("#mark").innerHTML = U.icon("ship"); $("#trip").innerHTML = `<p>Zoho CRM${U.icon("arrow-right")}HubSpot</p><div class="segs" role="img" aria-label="${done} of 4 steps done">${s.map((x, i) => `<i class="${i < done ? "on" : ""}"></i>`).join("")}</div><small>${done} of 4 steps done</small>`;
+    $("#who").innerHTML = `${U.avatar(S.user)}<span><b>${esc(u.name)}</b><small>${esc(u.role)}</small></span>${U.icon("chevrons-up-down")}`; $("#who").setAttribute("aria-label", u.name + ", " + u.role + ". Switch person");
+    $("#set").innerHTML = U.icon("settings"); if (S.view === "settings") $("#set").setAttribute("aria-current", "page"); else $("#set").removeAttribute("aria-current");
+    document.title = { overview: "Overview", map: "Map", rehearse: "Rehearse", move: "Move", watch: "Watch", settings: "Settings" }[S.view] + " | Ferry";
   };
 
   /* ---- the demo at a later point, for links and the demo menu */
@@ -40,12 +43,13 @@
     if (q.as && D.svc.users[q.as]) S.user = q.as;
     if (q.prep || (first && NEEDS[p[0]])) prep(q.prep || NEEDS[p[0]]);
     if (OLD[p[0]]) { p = OLD[p[0]].split("/"); history.replaceState(null, "", "#" + p.join("/")); }
-    if (!U.views[p[0]]) p = ["map", "companies"];
+    if (!U.views[p[0]]) p = ["overview"];
     var was = S.view + "/" + (S.path[0] || ""); S.view = p[0]; S.path = p.slice(1).filter(Boolean);
     if (S.view === "map" && !["companies", "contacts", "deals", "stages", "owners"].includes(S.path[0])) S.path = ["companies"];
     if (S.view === "map" && S.path[1]) { U.pickField(S.path[0], S.path[1]); history.replaceState(null, "", "#map/" + S.path[0]); } else if (was !== S.view + "/" + (S.path[0] || "")) { S.sel = null; S.draft = {}; }
     if ($("#drawer").open) $("#drawer").close();
     U.render(); if (!first && was.split("/")[0] !== S.view) scrollTo(0, 0);
+    else if (!first && S.view === "rehearse" && innerWidth <= 760) $(".pane").scrollIntoView({ block: "start" });   // on a phone the list is above what it opens
   }
 
   /* ---- menus */
@@ -54,7 +58,7 @@
     undo: () => U.back(S.undo, S.redo), redo: () => U.back(S.redo, S.undo),
     record: (d) => U.record(d.obj, d.id),
     close: () => $("#drawer").close(),
-    who: (d, el) => U.pop(el, `<ul class="menu">${Object.keys(D.svc.users).map((u) => `<li><button type="button" data-act="as" data-user="${u}"${u === S.user ? ' aria-current="true"' : ""}><b>${esc(D.svc.users[u].name)}</b><span>${esc(D.svc.users[u].role)}</span></button></li>`).join("")}</ul>`),
+    who: (d, el) => U.pop(el, `<ul class="menu">${Object.keys(D.svc.users).map((u) => `<li><button type="button" data-act="as" data-user="${u}"${u === S.user ? ' aria-current="true"' : ""}>${U.avatar(u)}<span>${esc(D.svc.users[u].name)}<small>${esc(D.svc.users[u].role)}</small></span></button></li>`).join("")}</ul>`),
     as: (d) => { S.user = d.user; U.render(); },
     demo: (d, el) => U.pop(el, `<div class="about"><p>${esc(D.company)} is made up, its records are generated, and both CRMs are mocked.</p><a href="https://github.com/sibrahimpa1/crm-migration-agent">Source on GitHub</a><h3>Start from</h3><ul class="menu">${[["start", "The first mapping"], ["signed", "Ready to load"], ["loaded", "Loaded"], ["cutover", "Both systems in use"]].map((x) => `<li><button type="button" data-act="prep" data-to="${x[0]}">${x[1]}</button></li>`).join("")}</ul></div>`),
     prep: (d) => { prep(d.to); var go = d.go || { start: "map/companies", signed: "move", loaded: "move", cutover: "watch" }[d.to]; if (location.hash === "#" + go) U.render(); else location.hash = go; U.toast({ start: "Back at the first mapping", signed: "Ready to load", loaded: "Loaded", cutover: "Both systems in use" }[d.to]); },
@@ -70,6 +74,7 @@
     if (e.key === "Escape") { if (!$("#pop").hidden) return U.unpop(true); if (!typing && !$("#drawer").open && S.view === "map" && S.sel) U.acts.unpick(); return; }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !typing && !$("#drawer").open) { e.preventDefault(); U.acts[e.shiftKey ? "redo" : "undo"](); }
   });
+  U.after.push(() => { var a = $(".seg [aria-current]"); if (a) a.parentNode.scrollLeft = a.offsetLeft - a.parentNode.offsetLeft - (a.parentNode.clientWidth - a.offsetWidth) / 2; });
   addEventListener("hashchange", () => route(false));
   U.compute(); route(true);
 })();

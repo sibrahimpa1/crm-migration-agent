@@ -1,4 +1,4 @@
-/* Map: the two systems as two shores, a line for everything that crosses, and an inspector for one line.
+/* Map: the two systems side by side, a line for everything that moves, and an inspector for one line.
    Companies, contacts, deals, stages and owners are the same canvas. */
 (function () {
   "use strict";
@@ -13,22 +13,24 @@
   var filled = (obj, t) => ((S.m.fill_empty || {})[obj] || {})[t];
   var worst = (l) => l.some((i) => i.level === "block") ? "block" : l.some((i) => i.level === "warn") ? "warn" : "ok";
 
+  var TYPE = { text: "type", string: "type", textarea: "file-text", url: "globe", email: "mail", phone: "phone", currency: "euro", number: "euro", date: "calendar-days", picklist: "list", enum: "list", owner: "user-round", lookup: "building-2", association: "building-2", stage: "flag", pipeline: "workflow" };
+  var NOUN = { string: "Text", text: "Long text", phone: "Phone", email: "Email", number: "Number", date: "Date", enum: "List of options", owner: "Owner", stage: "Deal stage", pipeline: "Pipeline", association: "Link to a company" };
   /* ---- what the canvas shows, for any tab */
   function model(t) {
     if (t === "stages") {
       var P = D.pipeline.stages;
-      return { left: Object.keys(D.zohoStages).map((z) => ({ id: z, name: z, note: D.zohoStages[z] + "%" })), right: Object.keys(P).map((h) => ({ id: h, name: P[h].label, note: Math.round(P[h].p * 100) + "%" })),
+      return { left: Object.keys(D.zohoStages).map((z) => ({ id: z, name: z, note: D.zohoStages[z] + "% likely", icon: "flag" })), right: Object.keys(P).map((h) => ({ id: h, name: P[h].label, note: Math.round(P[h].p * 100) + "% likely", icon: "flag" })),
                wires: Object.keys(D.zohoStages).filter((z) => P[S.m.stages[z]]).map((z) => ({ l: z, r: S.m.stages[z], key: z, state: worst(S.iss.stages.filter((i) => i.field === z)) })), leftName: "Zoho stages", rightName: "HubSpot stages" };
     }
-    if (t === "owners") return { left: Object.keys(D.zohoOwners).map((z) => ({ id: z, name: U.person(D.zohoOwners[z]), note: D.zohoOwners[z] })), right: Object.keys(D.hubOwners).map((h) => ({ id: h, name: U.person(D.hubOwners[h]), note: D.hubOwners[h] })),
+    if (t === "owners") return { left: Object.keys(D.zohoOwners).map((z) => ({ id: z, name: U.person(D.zohoOwners[z]), note: D.zohoOwners[z], icon: "user-round" })), right: Object.keys(D.hubOwners).map((h) => ({ id: h, name: U.person(D.hubOwners[h]), note: D.hubOwners[h], icon: "user-round" })),
       wires: Object.keys(D.zohoOwners).filter((z) => S.m.owners[z]).map((z) => ({ l: z, r: S.m.owners[z], key: z, state: worst(S.iss.owners.filter((i) => i.field === z)) })), leftName: "Zoho owners", rightName: "HubSpot users" };
     var src = D.zohoFields[E.OBJECTS[t]], dst = D.hubspot[t], recs = S.ex[E.OBJECTS[t]], wires = [];
     S.m.fields[t].forEach((r) => {
       var st = worst(S.iss[t].filter((i) => i.to === r.to && i.field === r.from)), from = E.reads(r); if (!from.length) from = [r.from];
       from.forEach((f) => wires.push({ l: f, r: r.to, key: r.to + "|" + r.from, state: st, formula: r.transform === "formula" }));
     });
-    return { left: Object.keys(src).map((f) => { var x = recs.find((r) => r[f]); return { id: f, name: f, note: !x ? "always empty" : f === "Owner" ? U.person(D.zohoOwners[x[f]]) : x[f] }; }),
-             right: Object.keys(dst).filter((p) => p !== "zoho_id").map((p) => ({ id: p, name: p, req: dst[p].required, note: fixed(t, p) != null ? "always " + fixed(t, p) : dst[p].type === "association" ? "company" : dst[p].type,
+    return { left: Object.keys(src).map((f) => { var x = recs.find((r) => r[f]); return { id: f, name: f, icon: TYPE[src[f]], note: !x ? "Always empty" : f === "Owner" ? U.person(D.zohoOwners[x[f]]) : x[f] }; }),
+             right: Object.keys(dst).filter((p) => p !== "zoho_id").map((p) => ({ id: p, name: p, req: dst[p].required, icon: TYPE[dst[p].type], note: fixed(t, p) != null ? "Always " + fixed(t, p) : filled(t, p) != null ? "If empty: " + filled(t, p) : NOUN[dst[p].type],
                state: worst(S.iss[t].filter((i) => i.to === p && !rowTo(t, p))) })),
              wires: wires, leftName: "Zoho " + E.OBJECTS[t], rightName: "HubSpot " + t };
   }
@@ -63,11 +65,11 @@
   }
   var LEAD = [["Web Download", "Website"], ["Chat", "Website"]];
   function problem(where, i, k) {
-    var fx = fixes(where, i).map((f, j) => U.btn(f[0], "fix", { perm: "mapping.edit", data: { where: where, i: k, j: j }, cls: "small", key: "fix-" + where + k + j })).join("");
-    if (i.fix && i.fix.approve_owner) fx = U.btn("Approve " + U.hubUser(i.fix.approve_owner), "approve", { perm: "owners.approve", data: { owner: i.field, to: i.fix.approve_owner }, cls: "small", key: "approve-" + i.field });
-    if (!fx && isObj(where) && S.m.fields[where].some((r) => r.to === i.to) && !(S.sel && S.sel.r === i.to)) fx = U.btn("Open", "open", { data: { obj: where, to: i.to }, cls: "small", key: "open-" + where + k });
+    var fx = fixes(where, i).map((f, j) => U.btn(f[0], "fix", { perm: "mapping.edit", data: { where: where, i: k, j: j }, cls: "sm", key: "fix-" + where + k + j })).join("");
+    if (i.fix && i.fix.approve_owner) fx = U.btn("Approve " + U.hubUser(i.fix.approve_owner), "approve", { perm: "owners.approve", data: { owner: i.field, to: i.fix.approve_owner }, cls: "sm", key: "approve-" + i.field });
+    if (!fx && isObj(where) && S.m.fields[where].some((r) => r.to === i.to) && !(S.sel && S.sel.r === i.to)) fx = U.btn("Open", "open", { data: { obj: where, to: i.to }, cls: "sm", key: "open-" + where + k });
     var text = isObj(where) || where === "stages" ? i.text : i.text.replace(/[a-z.]+@brightwater\.example/g, (e) => U.person(e));
-    return `<li class="${i.level}"><p>${esc(text)}</p>${fx}</li>`;
+    return `<li class="${i.level}">${U.icon(U.LEVEL[i.level])}<p>${esc(text)}</p>${fx ? `<div class="row">${fx}</div>` : ""}</li>`;
   }
   var problems = (where, list) => list.length ? `<ul class="probs">${list.map((i) => problem(where, i, S.iss[where].indexOf(i))).join("")}</ul>` : "";
 
@@ -75,16 +77,16 @@
   function allProblems(t) {
     var here = S.iss[t].filter((i) => i.level !== "info"), auto = E.ORDER.concat("stages").reduce((a, w) => a + S.iss[w].filter((i) => i.level === "block" && fixes(w, i).length).length, 0);
     var elsewhere = TABS.filter((x) => x[0] !== t && S.iss[x[0]].some((i) => i.level === "block"));
-    return `<h2>${here.length ? "To check" : "Nothing to fix"}</h2>${problems(t, here)}${t === "owners" && here.some((i) => i.fix && i.fix.approve_owner) && !U.may("owners.approve") ? U.btn("Continue as Omar", "as", { data: { user: "omar" }, cls: "quiet" }) : ""}
-      ${auto > 1 ? `<div class="row">${U.btn("Apply " + auto + " suggested fixes", "fixall", { perm: "mapping.edit", cls: "main", key: "fixall" })}</div>` : ""}
-      ${elsewhere.length ? `<p class="more">Also: ${elsewhere.map((x) => `<a href="#map/${x[0]}">${x[1]} (${S.iss[x[0]].filter((i) => i.level === "block").length})</a>`).join(", ")}</p>` : !S.blocks.length ? `<div class="row"><a class="btn main" href="#rehearse">Rehearse</a></div>` : ""}`;
+    return `<div class="card-head">${here.length ? U.chip("list-checks", "To check") + `<span class="muted small">${here.length}</span>` : U.chip("check", "Nothing to fix")}</div>${problems(t, here)}${t === "owners" && here.some((i) => i.fix && i.fix.approve_owner) && !U.may("owners.approve") ? U.btn("Continue as Omar", "as", { data: { user: "omar" }, cls: "ghost sm", icon: "user-check" }) : ""}
+      ${auto > 1 ? `<div class="row">${U.btn("Apply " + auto + " suggested fixes", "fixall", { perm: "mapping.edit", cls: "primary wide", key: "fixall", icon: "sparkles" })}</div>` : ""}
+      ${elsewhere.length ? `<p class="more">Also: ${elsewhere.map((x) => `<a href="#map/${x[0]}">${x[1]} (${S.iss[x[0]].filter((i) => i.level === "block").length})</a>`).join(", ")}</p>` : !S.blocks.length ? `<div class="row"><a class="btn primary wide" href="#rehearse">Rehearse${U.icon("arrow-right")}</a></div>` : ""}`;
   }
   function samples(t, r) {
     var spec = D.hubspot[t][r.to], got = S.reh.objects[t], reads = E.reads(r), out = [];
     S.ex[E.OBJECTS[t]].some((x) => {
       var v = reads.map((f) => x[f]).filter(Boolean); if (!v.length) return false;
       var cp = E.convert(t, x, S.m), p = cp[1].find((q) => q.field === r.from && q.level !== "info");
-      out.push(`<tr><td>${U.rec(t, x.id)}</td><td class="from">${esc(U.cut(v.join(", "), 42))}</td><td class="to">${cp[0][r.to] == null ? `<span class="${p ? "bad" : "none"}">${esc(p ? p.text : "empty")}</span>` : U.val(r.to, cp[0][r.to])}</td></tr>`);
+      out.push(`<tr><td>${U.rec(t, x.id)}</td><td class="from">${esc(U.cut(v.join(", "), 42))}</td><td class="to">${cp[0][r.to] == null ? `<span class="${p ? "bad-t" : "none"}">${esc(p ? p.text : "empty")}</span>` : U.val(r.to, cp[0][r.to])}</td></tr>`);
       return out.length >= 6;
     });
     return spec && got ? `<table class="samp"><thead><tr><th>Record</th><th>Zoho</th><th>HubSpot</th></tr></thead><tbody>${out.join("")}</tbody></table>` : "";
@@ -96,10 +98,11 @@
     var common = `id="${id}" data-in="default" data-kind="${kind}" data-obj="${t}" data-to="${to}"${U.may("mapping.edit") ? "" : " disabled"}`;
     return `<label class="f"><span>${has ? "If empty" : "Same for all"}</span>${list ? `<select ${common}>${U.options(list, cur, has ? "Leave empty" : "Not set")}</select>` : `<input type="${spec.type === "date" ? "date" : "text"}" ${common} value="${esc(cur || "")}" maxlength="255">`}</label>`;
   }
+  var route = (a, b) => `<h2 class="route"><span class="badge src">${esc(a)}</span>${U.icon("arrow-right")}<span class="badge dst">${esc(b)}</span></h2>`;
   function inspectField(t, s) {
     var src = D.zohoFields[E.OBJECTS[t]], dst = D.hubspot[t], r = s.r && rowAt(t, s.l, s.r), dis = U.may("mapping.edit") ? "" : " disabled";
     var props = Object.keys(dst).filter((p) => p !== "zoho_id").map((p) => [p, p + (dst[p].required ? " (required)" : "") + (rowTo(t, p) && p !== s.r ? ", taken" : "")]);
-    var h = `<h2><span class="src">${esc(r ? r.from : s.l || "Nothing")}</span> to <span class="dst">${esc(s.r || "nothing")}</span></h2>`;
+    var h = route(r ? r.from : s.l || "Nothing", s.r || "nothing");
     if (!r) {
       h += problems(t, S.iss[t].filter((i) => i.to === s.r));
       if (s.r) return h + `<label class="f"><span>From</span><select id="source" data-in="source" data-obj="${t}" data-to="${s.r}"${dis}>${U.options(Object.keys(src), "", "No field")}</select></label>${defaults(t, s.r, false)}`;
@@ -117,7 +120,7 @@
         return `<tr><td>${esc(v)}</td><td class="num">${used[v]}</td><td><select id="v-${i}" class="${ok ? "" : "bad"}" aria-label="Option for ${esc(v)}" data-in="value" data-obj="${t}" data-to="${r.to}" data-value="${esc(v)}"${dis}>${U.options(dst[r.to].options || [], c, "No option")}</select></td></tr>`; }).join("")}</tbody></table>`;
     }
     if (cur !== "formula") h += samples(t, r);
-    return h + defaults(t, r.to, true) + `<div class="row">${U.btn("Don’t move this field", "unmap", { perm: "mapping.edit", data: { obj: t, to: r.to }, cls: "quiet" })}</div>`;
+    return h + defaults(t, r.to, true) + `<div class="row">${U.btn("Don’t move this field", "unmap", { perm: "mapping.edit", data: { obj: t, to: r.to }, cls: "ghost sm", icon: "x" })}</div>`;
   }
 
   /* ---- the formula editor */
@@ -130,11 +133,11 @@
     return `<div class="fx"><label for="fx">Formula</label><div class="fxb"><textarea id="fx" data-in="fx" data-obj="${t}" data-from="${r.from}" data-to="${r.to}" rows="3" spellcheck="false" autocapitalize="off" maxlength="1000" aria-describedby="fxr" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="fxl"${U.may("mapping.edit") ? "" : " readonly"}>${esc(draftOf(r))}</textarea><ul id="fxl" role="listbox" hidden></ul></div><div id="fxr" aria-live="polite">${result(t, r, draftOf(r))}</div></div>`;
   }
   function result(t, r, text) {
-    var g = attempt(t, r.to, text), saved = r.transform === "formula" && r.formula === text, save = U.btn(saved ? "Saved" : "Use formula", "usefx", { perm: "mapping.edit", cls: "main", key: "usefx", off: g.error ? "Fix the formula first" : saved ? "Nothing to save" : "" });
+    var g = attempt(t, r.to, text), saved = r.transform === "formula" && r.formula === text, save = U.btn(saved ? "Saved" : "Use formula", "usefx", { perm: "mapping.edit", cls: "primary", key: "usefx", off: g.error ? "Fix the formula first" : saved ? "Nothing to save" : "" });
     if (g.error) return `<p class="err">${esc(g.error)}</p><pre class="caret">${esc(text.slice(Math.max(0, g.at - 24), g.at).replace(/\n/g, " "))}<mark>${esc((text[g.at] || " ").replace(/\n/g, " "))}</mark>${esc(text.slice(g.at + 1, g.at + 20).replace(/\n/g, " "))}</pre><div class="row">${save}</div>`;
     var T = g.totals, bad = g.rows.filter((x) => x.state === "failed" || x.state === "refused"), rows = bad.slice(0, 4).concat(g.rows.filter((x) => x.state === "ok").slice(0, 6 - Math.min(4, bad.length)));
-    return `<p class="tally"><b>${T.ok}</b> filled${T.empty ? `, <b>${T.empty}</b> empty` : ""}${T.refused ? `, <b class="bad">${T.refused}</b> refused by HubSpot` : ""}${T.failed ? `, <b class="bad">${T.failed}</b> can’t be read` : ""}</p><div class="row">${save}</div>
-      <table class="samp"><thead><tr><th>Record</th><th>Zoho</th><th>HubSpot</th></tr></thead><tbody>${rows.map((x) => `<tr><td>${U.rec(t, x.id)}</td><td class="from">${g.reads.map((f) => esc(U.cut(x.reads[f] || "empty", 28))).join("<br>")}</td><td class="to">${x.note ? `<span class="bad">${esc(x.value == null ? x.note : U.cut(x.value, 30) + ": " + x.note)}</span>` : U.val(r.to, x.value)}</td></tr>`).join("")}</tbody></table>`;
+    return `<p class="tally">${U.badge(T.ok + " filled", "good")}${T.empty ? U.badge(T.empty + " empty") : ""}${T.refused ? U.badge(T.refused + " refused by HubSpot", "bad") : ""}${T.failed ? U.badge(T.failed + " can’t be read", "bad") : ""}</p><div class="row">${save}</div>
+      <table class="samp"><thead><tr><th>Record</th><th>Zoho</th><th>HubSpot</th></tr></thead><tbody>${rows.map((x) => `<tr><td>${U.rec(t, x.id)}</td><td class="from">${g.reads.map((f) => esc(U.cut(x.reads[f] || "empty", 28))).join("<br>")}</td><td class="to">${x.note ? `<span class="bad-t">${esc(x.value == null ? x.note : U.cut(x.value, 30) + ": " + x.note)}</span>` : U.val(r.to, x.value)}</td></tr>`).join("")}</tbody></table>`;
   }
   /* completion for the word at the caret */
   function complete(ta) {
@@ -160,33 +163,33 @@
     if (!s.l) return allProblems(t);
     var cur = stage ? S.m.stages[s.l] : S.m.owners[s.l], list = stage ? Object.keys(D.pipeline.stages).map((k) => [k, D.pipeline.stages[k].label + ", " + Math.round(D.pipeline.stages[k].p * 100) + "%"]) : Object.keys(D.hubOwners).map((k) => [k, U.hubUser(k)]);
     var recs = [].concat(...(stage ? ["Deals"] : ["Accounts", "Contacts", "Deals"]).map((o) => S.ex[o].filter((r) => r[stage ? "Stage" : "Owner"] === s.l)));
-    return `<h2><span class="src">${esc(stage ? s.l : U.person(D.zohoOwners[s.l]))}</span> to <span class="dst">${esc(cur ? (stage ? D.pipeline.stages[cur].label : U.hubUser(cur)) : "nobody")}</span></h2>
+    return `${route(stage ? s.l : U.person(D.zohoOwners[s.l]), cur ? (stage ? D.pipeline.stages[cur].label : U.hubUser(cur)) : "nobody")}
       ${problems(t, S.iss[t].filter((i) => i.field === s.l))}
-      <label class="f"><span>${stage ? "HubSpot stage" : "HubSpot user"}</span><select id="pair" data-in="pair" data-tab="${t}" data-l="${esc(s.l)}"${dis}>${U.options(list, cur, stage ? null : "Nobody")}</select></label><p class="tally"><b>${recs.length}</b> ${stage ? "deals" : "records"}</p>`;
+      <label class="f"><span>${stage ? "HubSpot stage" : "HubSpot user"}</span><select id="pair" data-in="pair" data-tab="${t}" data-l="${esc(s.l)}"${dis}>${U.options(list, cur, stage ? null : "Nobody")}</select></label><p class="tally">${U.badge(recs.length + (stage ? " deals" : " records"), "accent")}</p>`;
   }
 
   /* ---- the canvas */
   function shore(M, side, s) {
     var hit = {}; M.wires.forEach((w) => { var k = side === "left" ? w.l : w.r; hit[k] = hit[k] === "block" ? "block" : w.state === "ok" && hit[k] ? hit[k] : w.state; });
-    return `<div class="shore ${side}"><h2>${esc(side === "left" ? M.leftName : M.rightName)}</h2><ul>${M[side].map((x) => {
+    return `<div class="shore ${side}"><h2>${U.tile("database", side === "left" ? "from" : "to")}${esc(side === "left" ? M.leftName : M.rightName)}</h2><ul>${M[side].map((x) => {
       var on = s && (side === "left" ? s.l === x.id : s.r === x.id), st = hit[x.id] || (x.state && x.state !== "ok" ? x.state : "idle");
-      return `<li class="${st}${on ? " on" : ""}" data-side="${side}" data-id="${esc(x.id)}"><button type="button" id="${side[0]}-${esc(x.id)}" data-act="pick" data-side="${side}" data-id="${esc(x.id)}" aria-pressed="${!!on}"><b>${esc(x.name)}${x.req ? '<i title="Required">*</i>' : ""}</b><span>${esc(U.cut(x.note, 40))}</span></button><span class="port"${side === "left" && U.may("mapping.edit") ? ` data-drag="${esc(x.id)}" title="Drag to connect"` : ""}></span></li>`;
+      return `<li class="${st}${on ? " on" : ""}" data-side="${side}" data-id="${esc(x.id)}"><button type="button" id="${side[0]}-${esc(x.id)}" data-act="pick" data-side="${side}" data-id="${esc(x.id)}" aria-pressed="${!!on}">${U.tile(x.icon, side === "left" ? "from" : "to")}<span class="tx"><b title="${esc(x.name)}">${esc(x.name)}${x.req ? '<i title="Required">*</i>' : ""}</b><small>${esc(U.cut(x.note, 60))}</small></span></button><span class="port"${side === "left" && U.may("mapping.edit") ? ` data-drag="${esc(x.id)}" title="Drag to connect"` : ""}></span></li>`;
     }).join("")}</ul></div>`;
   }
   U.views.map = function () {
     var t = tab(), M = model(t), s = sel(M);
-    return `<div class="bar"><nav class="tabs" aria-label="What to map">${TABS.map((x) => { var b = S.iss[x[0]].filter((i) => i.level === "block").length; return `<a href="#map/${x[0]}"${x[0] === t ? ' aria-current="page"' : ""}>${x[1]}${b ? ` <span class="ct" title="${b} to fix">${b}</span>` : ""}</a>`; }).join("")}</nav>
-      <div class="tools${S.undo.length || S.redo.length ? "" : " idle"}">${U.btn("Undo", "undo", { off: S.undo.length ? "" : "Nothing to undo", title: S.undo.length ? S.undo[S.undo.length - 1].what : "", cls: "quiet", key: "undo" })}${U.btn("Redo", "redo", { off: S.redo.length ? "" : "Nothing to redo", cls: "quiet", key: "redo" })}</div></div>
-      <div class="chart"><div class="sound" id="sound">${shore(M, "left", s)}<div class="water"></div>${shore(M, "right", s)}<svg id="wires" aria-hidden="true"></svg></div>
-      <aside class="insp${s ? " open" : ""}" aria-label="Details" data-scroll="insp">${s ? U.btn("All problems", "unpick", { cls: "quiet up" }) + (isObj(t) ? inspectField(t, s) : inspectPair(t, s)) : allProblems(t)}</aside></div>`;
+    var tools = (label, act, icon, list) => `<button type="button" class="icon" id="${act}" data-act="${act}" aria-label="${label}" title="${esc(list.length ? label + ": " + list[list.length - 1].what : "Nothing to " + act)}"${list.length ? "" : ' aria-disabled="true"'}>${U.icon(icon)}</button>`;
+    return U.head("Map", S.blocks.length ? U.n(S.blocks.length, "problem") + " to fix before the load" : "Version " + S.version + ", nothing to fix", `<nav class="seg" aria-label="What to map">${TABS.map((x) => { var b = S.iss[x[0]].filter((i) => i.level === "block").length; return `<a href="#map/${x[0]}"${x[0] === t ? ' aria-current="page"' : ""}>${x[1]}${b ? `<span class="count bad" title="${b} to fix">${b}</span>` : ""}</a>`; }).join("")}</nav>${tools("Undo", "undo", "undo-2", S.undo)}${tools("Redo", "redo", "redo-2", S.redo)}`) + `<div class="chart"><div class="sound card" id="sound">${shore(M, "left", s)}<div class="water"></div>${shore(M, "right", s)}<svg id="wires" aria-hidden="true"></svg></div>
+      <aside class="insp card${s ? " open" : ""}" aria-label="Details" data-scroll="insp">${s ? `<div class="up">${U.btn("All problems", "unpick", { cls: "ghost sm", icon: "arrow-left" })}</div>` + (isObj(t) ? inspectField(t, s) : inspectPair(t, s)) : allProblems(t)}</aside></div>`;
   };
   function wires(temp) {
     var box = U.$("#sound"), svg = U.$("#wires"); if (!box || S.view !== "map") return;
     var b = box.getBoundingClientRect(), M = model(tab()), s = sel(M), port = (side, id) => { var p = box.querySelector(`li[data-side="${side}"][data-id="${CSS.escape(id)}"] .port`); if (!p) return null; var r = p.getBoundingClientRect(); return [r.left + r.width / 2 - b.left, r.top + r.height / 2 - b.top]; };
     var path = (a, c) => { var k = Math.max(24, (c[0] - a[0]) * 0.45); return `M${a[0]} ${a[1]}C${a[0] + k} ${a[1]} ${c[0] - k} ${c[1]} ${c[0]} ${c[1]}`; };
+    var top = box.clientTop, left = box.clientLeft, p0 = port; port = (side, id) => { var q = p0(side, id); return q && [q[0] - left, q[1] - top]; };
     svg.setAttribute("width", b.width); svg.setAttribute("height", b.height);
-    var d = M.wires.map((w) => { var a = port("left", w.l), c = port("right", w.r); if (!a || !c) return ""; var on = s && s.r === w.r && (s.l === w.l || w.formula); return [on, `<path class="${w.state}${on ? " on" : s ? " dim" : ""}" d="${path(a, c)}"/>`]; }).filter(Boolean).sort((a, c) => a[0] - c[0]).map((x) => x[1]).join("");
-    svg.innerHTML = d + (temp ? `<path class="drag" d="${path(port("left", temp.id), [temp.x - b.left, temp.y - b.top])}"/>` : "");
+    var d = M.wires.map((w) => { var a = port("left", w.l), c = port("right", w.r); if (!a || !c) return ""; var on = s && s.r === w.r && (s.l === w.l || w.formula); return [on, `<path class="${w.state}${on ? " on" : s ? " dim" : ""}" d="${path(a, c)}"/>${w.state === "block" ? `<g class="knot${s && !on ? " dim" : ""}" transform="translate(${(a[0] + c[0]) / 2} ${(a[1] + c[1]) / 2})"><circle r="10"/><path d="M0 -4.5V1M0 4.6V4.7"/></g>` : ""}`]; }).filter(Boolean).sort((a, c) => a[0] - c[0]).map((x) => x[1]).join("");
+    svg.innerHTML = `<defs><linearGradient id="wg" gradientUnits="userSpaceOnUse" x1="${b.width * 0.34}" x2="${b.width * 0.66}" y1="0" y2="0"><stop stop-color="#f59e0b"/><stop offset=".45" stop-color="#c477a0"/><stop offset="1" stop-color="#3b4cca"/></linearGradient></defs>` + d + (temp ? `<path class="drag" d="${path(port("left", temp.id), [temp.x - b.left, temp.y - b.top])}"/>` : "");
   }
   U.after.push(() => wires());
   addEventListener("resize", () => wires());

@@ -4,21 +4,29 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="/*CSP*/">
 <meta name="referrer" content="no-referrer">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Ferry</title>
 <meta name="description" content="Move a CRM from Zoho, Salesforce or Pipedrive to HubSpot: map the fields, rehearse every record, load in batches, and put any part back.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http:%2F%2Fwww.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b4cca'/%3E%3Cpath d='M8 11h6c4 0 4 10 8 10h2' stroke='%23fff' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='8' cy='11' r='3' fill='%23f59e0b'/%3E%3C/svg%3E">
 <style>/*CSS*/</style>
 </head>
 <body>
 <button type="button" class="skip" data-act="skip">Skip to content</button>
-<header id="top">
-  <div class="land left"><a class="logo" href="#map/companies">Ferry</a><button type="button" class="demo" data-act="demo" aria-expanded="false">Demo data</button></div>
-  <nav aria-label="Steps"><ol id="route"></ol></nav>
-  <div class="land right"><button type="button" id="who" data-act="who" aria-expanded="false" title="Switch person"></button><a id="set" href="#settings">Settings</a></div>
-</header>
-<main id="view" tabindex="-1"></main>
+<div class="app">
+  <aside class="side" aria-label="Ferry">
+    <a class="logo" href="#overview" aria-label="Ferry, overview"><span class="mark" id="mark"></span><span>Ferry<small>CRM migration</small></span></a>
+    <nav class="nav" id="nav" aria-label="Main"></nav>
+    <div class="side-foot">
+      <div class="trip" id="trip"></div>
+      <div class="me"><button type="button" id="who" data-act="who" aria-expanded="false"></button><a id="set" class="icon" href="#settings" aria-label="Settings" title="Settings"></a></div>
+      <button type="button" class="demo" data-act="demo" aria-expanded="false">Demo data</button>
+    </div>
+  </aside>
+  <main id="view" class="main" tabindex="-1"></main>
+</div>
 <dialog id="drawer" aria-labelledby="dt"></dialog>
 <div id="pop" hidden></div>
+<div id="tip" hidden></div>
 <div id="toast" role="status"></div>
 <script>/*DATA*/</script>
 <script>/*ENGINE*/</script>

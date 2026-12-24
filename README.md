@@ -4,7 +4,7 @@ Ferry moves a CRM (Zoho, Salesforce or Pipedrive) to HubSpot. You map the fields
 
 **[Live demo](https://sibrahimpa1.github.io/crm-migration-agent/)**: a made-up company with a generated Zoho export, running in the browser.
 
-![The mapping canvas: Zoho fields on one side, HubSpot properties on the other, broken lines where data would be lost](docs/screenshots/map.png)
+![Overview: deal value before and after the move, what is ready and what needs a person](docs/screenshots/overview.png)
 
 ## What it does
 
@@ -19,9 +19,9 @@ Ferry moves a CRM (Zoho, Salesforce or Pipedrive) to HubSpot. You map the fields
 
 | | |
 |---|---|
-| ![Formula editor with results for real records](docs/screenshots/formula.png) | ![Two contacts merged into one, value by value](docs/screenshots/rehearse.png) |
-| ![Batches crossing from Zoho to HubSpot](docs/screenshots/move.png) | ![Changes on both sides and what needs a decision](docs/screenshots/watch.png) |
-| ![Putting part of HubSpot back to an earlier moment](docs/screenshots/history.png) | |
+| ![Zoho fields on one side, HubSpot properties on the other, broken lines where data would be lost](docs/screenshots/map.png) | ![Formula editor with results for real records](docs/screenshots/formula.png) |
+| ![Two contacts merged into one, value by value](docs/screenshots/rehearse.png) | ![Batches crossing from Zoho to HubSpot](docs/screenshots/move.png) |
+| ![Changes on both sides and what needs a decision](docs/screenshots/watch.png) | ![Putting part of HubSpot back to an earlier moment](docs/screenshots/history.png) |
 
 ## Run it
 
@@ -73,4 +73,4 @@ docker compose up       # the same on 127.0.0.1:8003
 
 ## License
 
-[MIT](LICENSE). All companies, people and records are made up.
+[MIT](LICENSE). The page includes Manrope (OFL) and Lucide icons (ISC); their licences are in `web/vendor/`. All companies, people and records are made up.

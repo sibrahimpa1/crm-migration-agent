@@ -6,7 +6,7 @@ var UI = (function () {
   E.init(D); MV.init(D);
   var clone = (x) => JSON.parse(JSON.stringify(x));
   var clock = Date.UTC(2026, 11, 1, 9, 0) / 1000;
-  var S = { user: "nina", m: clone(D.sample), decisions: {}, clean: [], approval: null, accept: false, undo: [], redo: [], log: [], view: "map", path: [],
+  var S = { user: "nina", m: clone(D.sample), decisions: {}, clean: [], approval: null, accept: false, undo: [], redo: [], log: [], view: "", path: [],
             mv: new MV.Move(() => (clock += 20)), draft: {}, busy: false };
   var OBJ = { companies: "Companies", contacts: "Contacts", deals: "Deals" };
 
@@ -29,6 +29,16 @@ var UI = (function () {
   var val = (p, v) => v == null || v === "" ? '<span class="none">empty</span>'
     : p === "hubspot_owner_id" ? esc(hubUser(v)) : p === "dealstage" && D.pipeline.stages[v] ? esc(D.pipeline.stages[v].label)
     : typeof v === "number" ? esc(v.toLocaleString("en-GB", { maximumFractionDigits: 2 })) : esc(cut(v, 90));
+  var icon = (k) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${FerryIcons[k]}</svg>`;
+  var tile = (k, cls) => `<span class="tile ${cls || ""}">${icon(k)}</span>`;
+  var chip = (k, label) => `<h2 class="chip"><span class="ico">${icon(k)}</span>${esc(label)}</h2>`;
+  var badge = (label, cls, k) => `<span class="badge ${cls || ""}">${k ? icon(k) : ""}${esc(label)}</span>`;
+  var head = (title, say, end) => `<header class="head"><div class="grow"><h1>${esc(title)}</h1>${say ? `<p>${esc(say)}</p>` : ""}</div>${end ? `<div class="end">${end}</div>` : ""}</header>`;
+  var ICON = { companies: "building-2", contacts: "user-round", deals: "handshake" };
+  var euro = (v) => "€" + Math.round(v).toLocaleString("en-GB");
+  var short = (v) => { var a = Math.abs(v); return (v < 0 ? "-" : "") + "€" + (a >= 1e6 ? (a / 1e6).toFixed(2) + "m" : a >= 1e4 ? Math.round(a / 1e3) + "k" : Math.round(a).toLocaleString("en-GB")); };
+  var initials = (u) => D.svc.users[u].name.split(" ").map((w) => w[0]).join("").slice(0, 2);
+  var avatar = (u) => `<span class="avatar${D.svc.users[u].role === "approver" ? " amber" : ""}" aria-hidden="true">${esc(initials(u))}</span>`;
   var rec = (obj, id, label) => `<button class="rec" data-act="record" data-obj="${obj}" data-id="${esc(id)}">${esc(label || id)}</button>`;
   var nameOf = (obj, p) => obj === "contacts" ? ((p.firstname || "") + " " + (p.lastname || "")).trim() || p.email || "" : p.name || p.dealname || "";
 
@@ -40,7 +50,7 @@ var UI = (function () {
     o = o || {};
     var why = o.perm && !may(o.perm) ? "Only " + whoMay(o.perm) + " can do this" : o.off || "";
     var data = Object.keys(o.data || {}).map((k) => ` data-${k}="${esc(o.data[k])}"`).join("");
-    return `<button type="button" class="btn ${o.cls || ""}" data-act="${act}"${data}${o.key ? ` id="${esc(o.key)}"` : ""}${why ? ` aria-disabled="true" title="${esc(why)}"` : o.title ? ` title="${esc(o.title)}"` : ""}>${esc(label)}</button>`;
+    return `<button type="button" class="btn ${o.cls || ""}" data-act="${act}"${data}${o.key ? ` id="${esc(o.key)}"` : ""}${why ? ` aria-disabled="true" title="${esc(why)}"` : o.title ? ` title="${esc(o.title)}"` : ""}>${o.icon ? icon(o.icon) : ""}${esc(label)}${o.next ? icon("arrow-right") : ""}</button>`;
   };
   var options = (list, cur, blank) => (blank != null ? `<option value="">${esc(blank)}</option>` : "") + list.map((o) => { var v = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v[0])}"${v[0] === cur ? " selected" : ""}>${esc(v[1])}</option>`; }).join("");
 
@@ -92,7 +102,7 @@ var UI = (function () {
     var p = $("#pop"), r = anchor.getBoundingClientRect();
     if (!p.hidden && p.owner === anchor) return unpop();
     p.innerHTML = html; p.hidden = false; p.owner = anchor; anchor.setAttribute("aria-expanded", "true");
-    p.style.top = r.bottom + 6 + "px"; p.style.left = Math.max(8, Math.min(r.left, innerWidth - p.offsetWidth - 8)) + "px";
+    p.style.top = (r.bottom + 6 + p.offsetHeight > innerHeight - 8 ? Math.max(8, r.top - 6 - p.offsetHeight) : r.bottom + 6) + "px"; p.style.left = Math.max(8, Math.min(r.left, innerWidth - p.offsetWidth - 8)) + "px";
     var f = p.querySelector("button,a,input"); if (f) f.focus();
   }
   function unpop(focus) { var p = $("#pop"); if (p.hidden) return; p.hidden = true; if (p.owner) { p.owner.setAttribute("aria-expanded", "false"); if (focus) p.owner.focus(); } }
@@ -102,14 +112,15 @@ var UI = (function () {
                 rollback: "Batch rolled back", restore: "Put back", hubspot: "Edited in HubSpot" };
   var CONV = { none: "As is", lower: "Lower case", money: "Read as an amount", date_dmy: "Read as a day-first date", domain_from_url: "Domain only", picklist: "Value list", stage: "Stage map", owner: "Owner map",
                association: "Link to the company", formula: "Formula" };
+  var LEVEL = { block: "circle-alert", error: "circle-alert", warn: "triangle-alert", info: "info" };
   function record(obj, id) {
     var loaded = S.mv.run && S.mv.state(), rows = loaded ? S.mv.rows()[obj] : S.reh.objects[obj], row = rows.find((r) => r.id === id);
     var map = loaded ? S.mv.run.mapping : S.m, L = MV.lineage(map, D.export, S.clean, rows, S.mv.events, obj, id), shown = L.exists || !row ? "value" : "expected";
-    var props = L.props.filter((p) => p[shown] != null || p.writes.length), head = {};
-    props.forEach((p) => (head[p.prop] = p[shown]));
+    var props = L.props.filter((p) => p[shown] != null || p.writes.length), vals = {};
+    props.forEach((p) => (vals[p.prop] = p[shown]));
     var into = row && row.merged_into;
     var origin = (p) => {
-      var o = p.origin.filter((x) => x.raw !== "" || p.origin.length === 1).map((x) => `<span class="src">${esc(x.field)}</span>${x.record !== id ? " of " + esc(x.record) : ""} <q>${x.raw === "" ? "empty" : esc(cut(x.raw, 60))}</q>` +
+      var o = p.origin.filter((x) => x.raw !== "" || p.origin.length === 1).map((x) => `<span class="badge src">${esc(x.field)}</span>${x.record !== id ? " of " + esc(x.record) : ""} <q>${x.raw === "" ? "empty" : esc(cut(x.raw, 60))}</q>` +
         x.cleaned.map((c) => ` cleaned to <q>${esc(cut(c.value, 60))}</q>`).join("")).join("<br>");
       var t = p.transform && p.transform !== "none" ? `<div class="how">${CONV[p.transform] ? CONV[p.transform] : `<code>${esc(p.transform)}</code>`}</div>` : "";
       var g = p.merged ? `<div class="how">${p.merged.rule === "picked" ? "Picked by hand" : esc(E.RULES[p.merged.rule]) + " value"} of ${n(p.merged.options.length, "record")}</div>` : "";
@@ -117,9 +128,9 @@ var UI = (function () {
       return (o ? o + t + g : p.prop === "zoho_id" ? "Record id" : ((map.constants || {})[obj] || {})[p.prop] != null ? "Same for all" : ((map.fill_empty || {})[obj] || {})[p.prop] != null ? "Filled when empty" : "") + later;
     };
     var d = $("#drawer");
-    d.innerHTML = `<div class="dh"><div><h2 id="dt">${esc(nameOf(obj, head) || id)}</h2><p>${esc(id)}, ${E.ONE[obj]}${L.exists ? ", in HubSpot" : into ? `, merged into ${rec(obj, into)}` : S.mv.events.length && loaded ? ", not in HubSpot" : ", not moved yet"}</p></div>
-      <button type="button" class="btn quiet" data-act="close">Close</button></div>
-      ${row && row.problems.length ? `<ul class="probs">${row.problems.map((p) => `<li class="${p.level}">${esc(p.text)}</li>`).join("")}</ul>` : ""}
+    d.innerHTML = `<div class="dh">${tile(ICON[obj], "to")}<div><h2 id="dt">${esc(nameOf(obj, vals) || id)}</h2><p>${badge(id)}${L.exists ? badge("In HubSpot", "good") : into ? `<span class="badge accent">Merged into ${rec(obj, into)}</span>` : S.mv.events.length && loaded ? badge("Not in HubSpot", "bad") : badge("Not moved yet")}</p></div>
+      <button type="button" class="icon" data-act="close" aria-label="Close">${icon("x")}</button></div>
+      ${row && row.problems.length ? `<ul class="probs">${row.problems.map((p) => `<li class="${p.level}">${icon(LEVEL[p.level])}<p>${esc(p.text)}</p></li>`).join("")}</ul>` : ""}
       <table class="lin"><thead><tr><th>HubSpot property</th><th>Value</th><th>Came from</th></tr></thead><tbody>
       ${props.map((p) => `<tr><th scope="row">${esc(p.prop).replace(/_/g, "_<wbr>")}</th><td>${val(p.prop, p[shown])}</td><td>${origin(p)}</td></tr>`).join("")}</tbody></table>`;
     if (!d.open) d.showModal(); d.scrollTop = 0;
@@ -139,12 +150,12 @@ var UI = (function () {
     var a = document.activeElement, id = a && a.id, sel = a && a.selectionStart != null && /TEXTAREA|text|search/.test(a.tagName + a.type) ? [a.selectionStart, a.selectionEnd] : null;
     var scroll = {}; document.querySelectorAll("[data-scroll]").forEach((x) => (scroll[x.dataset.scroll] = x.scrollTop));
     unpop(); UI.shell();
-    $("#view").className = "v-" + S.view; $("#view").innerHTML = views[S.view]();
+    $("#view").className = "main v-" + S.view + (render.was !== S.view ? " enter" : ""); render.was = S.view; $("#tip").hidden = true; $("#view").innerHTML = views[S.view]();
     document.querySelectorAll("[data-scroll]").forEach((x) => { if (scroll[x.dataset.scroll]) x.scrollTop = scroll[x.dataset.scroll]; });
     after.forEach((f) => f());
     var back2 = id && document.getElementById(id);
     if (back2 && a !== back2) { back2.focus({ preventScroll: true }); if (sel && back2.setSelectionRange) back2.setSelectionRange(sel[0], sel[1]); }
   }
-  return { D, E, F, MV, S, OBJ, CAUSE, CONV, esc, n, cut, when, person, hubUser, val, rec, nameOf, may, whoMay, btn, options, compute, change, edit, act, back, log, toast, pop, unpop, record,
+  return { D, E, F, MV, S, OBJ, CAUSE, CONV, esc, n, cut, when, person, hubUser, val, rec, icon, tile, chip, badge, head, avatar, euro, short, ICON, LEVEL, nameOf, may, whoMay, btn, options, compute, change, edit, act, back, log, toast, pop, unpop, record,
            download, views, acts, inputs, after, render, clone, $, tick: (t) => (clock = t), now: () => clock };
 })();

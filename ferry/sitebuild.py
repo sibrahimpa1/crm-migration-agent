@@ -16,7 +16,7 @@ from .data import COMPANY, EXPORT, HUBSPOT, HUBSPOT_OWNERS, PIPELINE, ZOHO_FIELD
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
-UI = ("core.js", "map.js", "rehearse.js", "move.js", "watch.js", "settings.js", "main.js")
+UI = ("icons.js", "core.js", "overview.js", "map.js", "rehearse.js", "move.js", "watch.js", "settings.js", "main.js")
 # the mapping corrected, in the words of edits.py, for links that open the demo at a later point
 FIXED = [
     {"do": "value", "obj": "companies", "to": "industry", "value": "Facilities", "option": "OTHER"},
@@ -63,14 +63,15 @@ def svc_payload():
 
 def build(out=ROOT / "site" / "index.html"):
     html = (WEB / "index.html").read_text()
+    font = "data:font/woff2;base64," + base64.b64encode((WEB / "vendor" / "manrope.woff2").read_bytes()).decode()
     data = json.dumps(payload(), separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
-    for key, val in (("/*CSS*/", (WEB / "style.css").read_text()), ("/*DATA*/", "window.FERRY = " + data + ";"),
+    for key, val in (("/*CSS*/", (WEB / "style.css").read_text().replace("/*FONT*/", font)), ("/*DATA*/", "window.FERRY = " + data + ";"),
                      ("/*ENGINE*/", "\n".join((WEB / f).read_text() for f in ("formula.js", "engine.js", "move.js"))), ("/*APP*/", "\n".join((WEB / "ui" / f).read_text() for f in UI))):
         html = html.replace(key, val)
     # only the scripts built in here may run; the page loads nothing and sends nothing
     hashes = " ".join(f"'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'" for s in re.findall(r"<script>(.*?)</script>", html, re.S))
-    html = html.replace("/*CSP*/", f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'", 1)
-    assert not re.search(r"<script[^>]+src=|<link[^>]+href=\"http", html), "the demo page must be self-contained"
+    html = html.replace("/*CSP*/", f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'", 1)
+    assert not re.search(r"<script[^>]+src=|<link[^>]+href=\"(?!data:)", html), "the demo page must be self-contained"
     Path(out).parent.mkdir(exist_ok=True)
     Path(out).write_text(html)
     return str(Path(out).relative_to(ROOT))
