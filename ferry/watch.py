@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import copy
 
-from .mapping import OBJECTS
+from .data import HUBSPOT
+from .mapping import OBJECTS, reads
 from .rehearse import ORDER, rehearse
 
 # Changes made in the source whose notifications never arrived, and a deletion (no notification at all).
@@ -65,6 +66,11 @@ def diff(m, source, hub_objects):
                     continue
                 out[f"{obj}:{zid}:{p}"] = {"key": f"{obj}:{zid}:{p}", "obj": obj, "id": zid, "prop": p, "kind": "changed",
                                            "source": v, "hubspot": got[zid].get(p)}
+            for r in m["fields"][obj]:                         # cleared in the source: HubSpot still has it, and nothing to compare it with
+                p = r["to"]
+                if p in HUBSPOT[obj] and p != "company_zoho_id" and props.get(p) in (None, "") and got[zid].get(p) not in (None, "") \
+                        and reads(r) and not any(recs[zid].get(f) for f in reads(r)):
+                    out[f"{obj}:{zid}:{p}"] = {"key": f"{obj}:{zid}:{p}", "obj": obj, "id": zid, "prop": p, "kind": "changed", "source": None, "hubspot": got[zid][p]}
         for zid in sorted(set(got) - set(recs)):
             if str(zid).startswith(("A", "C", "D")):   # records created in HubSpot carry no source id
                 out[f"{obj}:{zid}"] = {"key": f"{obj}:{zid}", "obj": obj, "id": zid, "kind": "deleted in source", "source": None, "hubspot": got[zid].get("dealname") or got[zid].get("name") or got[zid].get("email")}

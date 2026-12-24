@@ -226,7 +226,7 @@ def make_app(svc=None, work=False):
 
     @app.post("/api/load")
     def load(body: dict = Body(default={}), who: str = Depends(actor)):
-        return guard(svc.start_load, who, bool(body.get("acknowledge_errors")))
+        return guard(svc.start_load, who, body.get("acknowledge_errors") is True)
 
     @app.post("/api/load/{what}")
     def hold(what: str, who: str = Depends(actor)):

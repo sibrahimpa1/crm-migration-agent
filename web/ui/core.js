@@ -78,6 +78,7 @@ var UI = (function () {
   /* Every decision before the load: checked, logged, and one step of undo. */
   function change(perm, what, fn, quiet) {
     if (!may(perm)) return toast("Only " + whoMay(perm) + " can do this");
+    if (["running", "paused"].includes(S.mv.state())) { render(); return toast("A load is running with the signed-off mapping", "bad"); }
     var was = snap(), signed = S.approval;
     try { fn(); } catch (e) { Object.assign(S, was); if (!e.edit && !e.refused) throw e; return toast(e.message, "bad"); }
     S.undo.push({ what: what, was: was }); S.redo = []; compute(); log(what);

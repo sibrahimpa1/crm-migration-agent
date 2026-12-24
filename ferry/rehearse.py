@@ -120,6 +120,11 @@ def rehearse(m, export=None):
         for row in rows:
             probs = row["problems"]
             row["status"] = "error" if any(p["level"] == "error" for p in probs) else "warn" if any(p["level"] == "warn" for p in probs) else "ok"
+        lost = {r["id"] for r in rows if r["status"] == "error"}
+        for row in rows:                                       # what is merged into a record that fails doesn't arrive either
+            if row.get("merged_into") in lost:
+                row["problems"].append({"level": "error", "field": "merge", "text": f"Merged into {row['merged_into']}, which would fail."})
+                row["status"] = "error"
         ids[obj] = {r["id"] for r in rows if r["status"] != "error"}
         out[obj] = rows
         totals[obj] = {s: sum(1 for r in rows if r["status"] == s) for s in ("ok", "warn", "error")}

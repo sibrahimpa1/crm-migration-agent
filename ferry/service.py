@@ -281,6 +281,19 @@ class Service:
             log.info("queued", extra={"ctx": {"kind": kind, "key": key, "by": who}})
         return r
 
+    def _queue_for(self, kind, state, who):
+        """A job that answers a question about this state. Asked twice about the same state it runs once;
+        when anything it reads has changed since, or changed back, it runs again."""
+        n, last = 0, None
+        for r in self.s.x("SELECT id, status, payload FROM jobs WHERE kind=? ORDER BY id", (kind,)):
+            n, last = n + 1, r
+        if last and last["status"] not in ("dead", "dropped") and json.loads(last["payload"]).get("state") == state:
+            return {"id": last["id"], "status": last["status"], "duplicate": True}
+        return self._queue(kind, {"state": state}, f"{kind}:{state}:{n + 1}", who)
+
+    def _rehearsed_state(self):
+        return version(self.mig.m) + "".join(f"+{c['n']}" for c in self.s.list("cleanup", status="applied"))
+
     def _loaded(self):
         """The mapping the load was signed off with. Everything after the load goes through it, so a
         later edit of the mapping can't change what the delta or a notification writes."""
@@ -308,8 +321,33 @@ class Service:
         """Edits people made in HubSpot, from its property history. They are journaled as theirs, so
         nothing Ferry does later writes over them without a decision."""
         for e in edits:
-            if e["id"] in self.hub.objects[e["obj"]]:
-                self._write(e["by"], "hubspot", f"{e['at']}:{e['prop']}", e["obj"], e["id"], {e["prop"]: e["value"]}, adapter=False)
+            if e["id"] not in self.hub.objects[e["obj"]]:
+                continue
+            ref = self._ref(f"{e['at']}:{e['prop']}")
+            same = [x for x in self.s.events(e["obj"], e["id"], cause="hubspot") if x["ref"].split("#")[0] == ref]
+            if any(x["changes"][e["prop"]][1] == e["value"] for x in same):
+                continue                                       # the history was read before
+            self._write(e["by"], "hubspot", ref + (f"#{len(same) + 1}" if same else ""), e["obj"], e["id"], {e["prop"]: e["value"]}, adapter=False)
+
+    def _hub_edits(self):
+        """What people changed in HubSpot, as the portal's history gives it and as the journal has it since."""
+        out = {(e["obj"], e["id"], e["prop"]): e for e in CU.HUB_EDITS}
+        last = {(e["obj"], e["record"], p): e for e in self.s.events() for p in e["changes"]}
+        for (obj, zid, p), e in last.items():
+            if e["cause"] == "hubspot" and zid in self.hub.objects[obj]:
+                out[(obj, zid, p)] = {"obj": obj, "id": zid, "prop": p, "value": e["changes"][p][1], "at": e["ref"].rsplit(":", 1)[0], "by": e["actor"]}
+        return list(out.values())
+
+    def _only_in_hubspot(self, d):
+        """A difference somebody made in HubSpot while the source stayed as it was: theirs to keep, not drift."""
+        if d["kind"] != "changed":
+            return False
+        before = None
+        for e in reversed([e for e in self.s.events(d["obj"], d["id"]) if d["prop"] in e["changes"]]):
+            if e["cause"] != "hubspot":
+                break
+            before = e
+        return bool(before) and before["changes"][d["prop"]][0] == d["source"]
 
     def _edited_by_person(self, obj, zid, prop):
         """The journal entry of the last write to this property, if a person in HubSpot made it."""
@@ -394,14 +432,13 @@ class Service:
         self._do(who, "owner.approved", f"owner:{zoho_owner}", {"to": hub_owner})
 
     def _not_while_loading(self):
-        run = self.s.get("runs", "load")
-        if run and run["_status"] in ("running", "paused"):
+        if self._load_state() in ("running", "paused"):
             raise ValueError("A load is running with the signed-off mapping. Wait for it to finish.")
 
     @decision
     def rehearse(self, who):
         self._need(who, "migration.run", "rehearsal")
-        return self._queue("migration.rehearse", {}, f"rehearse:{version(self.mig.m)}", who)
+        return self._queue_for("migration.rehearse", self._rehearsed_state(), who)
 
     def _rehearse(self):
         r = self._rehearsal()
@@ -411,7 +448,7 @@ class Service:
     @decision
     def match(self, who):
         self._need(who, "migration.run", "matches")
-        return self._queue("match.run", {}, f"match:{version(self.mig.m)}", who)
+        return self._queue_for("match.run", self._rehearsed_state(), who)
 
     def _plan(self):
         return MT.match(self._rehearsal(), self.export(), decisions=self.decisions)
@@ -496,7 +533,7 @@ class Service:
         if not run:
             return None
         rolled = [b for b in self.s.list("batches") if b["n"] >= run["first"]]
-        if run["_status"] == "done" and all(b.get("rolled_back") for b in rolled):
+        if run["_status"] != "running" and rolled and all(b.get("rolled_back") for b in rolled):
             return None
         return run["_status"]
 
@@ -519,6 +556,9 @@ class Service:
         run = self.s.get("runs", "load")
         if not run or run["_status"] != "paused":
             raise ValueError("The load isn't paused.")
+        gone = sorted(b["n"] for b in self.s.list("batches", status="rolled back") if b["n"] >= run["first"])
+        if gone:                                               # later batches link to it
+            raise ValueError(f"Batch {gone[0]} was rolled back. Roll back the others too and start the load again.")
         run = dict(self._plain(run), resumed=run.get("resumed", 0) + 1)
         self.s.put("runs", "load", run, status="running")
         written = {b["n"] for b in self.s.list("batches", status="written")}
@@ -534,7 +574,7 @@ class Service:
         """One batch. What HubSpot held before is stored first, so if the process dies between the
         write and the journal, the repeated batch still knows which records it created."""
         run, key = self.s.get("runs", "load"), str(c["n"])
-        if run["_status"] == "paused":
+        if run["_status"] == "paused" or run["run"] != c["run"]:       # a job of a load that was taken back
             return {"held": True}
         b = self.s.get("batches", key)
         if b and b["_status"] != "writing":
@@ -605,6 +645,8 @@ class Service:
         b = self.s.get("batches", str(n))
         if not b or b["_status"] != "written":
             raise ValueError("No such batch, or it's already rolled back.")
+        if self._load_state() == "running":
+            raise ValueError("Pause the load first: the next batches link to this one.")
         later = [x for x in self.s.list("batches", status="written") if x["n"] > n and ORDER.index(x["obj"]) > ORDER.index(b["obj"])]
         if later:
             raise ValueError(f"Roll back batch {max(x['n'] for x in later)} first: its records link to this one.")
@@ -705,7 +747,7 @@ class Service:
             raise ValueError("Nothing is loaded yet.")
 
     def _items(self):
-        return {i["key"]: i for i in CU.plan(self._loaded(), decisions=self.conflicts, export=self.export())}
+        return {i["key"]: i for i in CU.plan(self._loaded(), hub_edits=self._hub_edits(), decisions=self.conflicts, export=self.export())}
 
     def _delta(self):
         out = {"update": 0, "create": 0, "conflict": 0, "kept": 0, "writeback": 0}
@@ -780,7 +822,9 @@ class Service:
         return self._preview(rules)
 
     def _preview(self, rules=None):
-        rules = [r for r in (rules or CL.ORDER) if r in CL.RULES]
+        rules = CL.ORDER if rules is None else rules
+        if not isinstance(rules, list) or not rules or not all(isinstance(r, str) and r in CL.RULES for r in rules):
+            raise ValueError(f"Unknown cleanup rule. The rules are {', '.join(CL.ORDER)}.")
         p = CL.preview(self.export(), rules)
         before = self._rehearsal()["totals"]
         after = rehearse(self.mig.m, CL.apply(self.export(), p["changes"]))["totals"]
@@ -881,7 +925,12 @@ class Service:
         deleted = {}
         for d in self.s.list("source_deletes"):
             deleted.setdefault(d["obj"], set()).add(d["id"])
+        edits = [e for e in edits if not self._before_the_export(e["at"])]
         return W.source_now(self.export(), edits, deleted, created=[{"obj": n["obj"], "record": n["record"]} for n in CU.NEW])
+
+    def _before_the_export(self, at):
+        """A change made before the snapshot is in the export already, or was changed again before it."""
+        return bool(at) and at < self.s.setting("freeze_at")
 
     def _source_change(self, p):
         key = p["event_id"] if p["source"] == "zoho" else f"{p['source']}:{p['event_id']}"
@@ -889,12 +938,18 @@ class Service:
             seq = max((e["seq"] for e in self.s.list("source_edits")), default=0) + 1
             self.s.put("source_edits", key, {"key": key, "seq": seq, "obj": p["obj"], "id": p["id"], "changes": p["changes"], "at": p.get("at"),
                                              "by": p.get("by"), "via": "webhook"}, status="received")
-        return self._sync_change(self.s.get("source_edits", key))
+        out = self._sync_change(self.s.get("source_edits", key))
+        if out.get("refused"):                           # parked where an admin sees it; the rest of the change is written
+            raise Permanent(f"{p['obj']} {p['id']}: " + " ".join(out["refused"].values()))
+        return out
 
     def _sync_change(self, edit):
         """Carry one source change to HubSpot: the changed properties only, newest change last, and a
         property somebody edited in HubSpot becomes a conflict instead of being written over."""
         obj, zid, m = edit["obj"], edit["id"], self._loaded()
+        if self._before_the_export(edit["at"]):
+            self.s.put("source_edits", edit["key"], self._plain(edit), status="superseded")
+            return {"synced": False, "why": "the export already has it"}
         now = self._source_now()
         if obj == "contacts" and zid not in self.hub.objects[obj]:       # merged into another record: that one carries the change
             row = next((r for r in rehearse(m, now)["objects"][obj] if r["id"] == zid), {})
@@ -913,6 +968,8 @@ class Service:
             return {"synced": False, "why": "a newer change is already in HubSpot" if rec else "the record was deleted in the source"}
         props = next(r for r in rehearse(m, now)["objects"][obj] if r["id"] == zid)["props"]
         values = {t: props.get(t) for f in fields for t in CU.targets(m, obj, f)}
+        refused = {t: why for t, why in ((t, CU.unwritable(m, obj, t, rec, v)) for t, v in values.items()) if why}
+        values = {t: v for t, v in values.items() if t not in refused}
         clash = {t: e for t, e in ((t, self._edited_by_person(obj, zid, t)) for t in values) if e and values[t] != self.hub.objects[obj][zid].get(t)}
         for t, e in clash.items():
             self._open_conflict({"kind": "conflict", "key": f"{obj}:{zid}:{t}:{edit['key']}", "obj": obj, "id": zid, "prop": t, "source": values.pop(t),
@@ -920,8 +977,9 @@ class Service:
                                  "hub_by": e["actor"], "hub_at": e["ref"].rsplit(":", 1)[0], "keep": None})
         if values:
             self._write(edit["by"] or "source", "notification", self._ref(edit["key"]), obj, zid, values)
-        self.s.put("source_edits", edit["key"], dict(self._plain(edit), synced=values), status="conflict" if clash else "synced")
-        return {"synced": bool(values), "properties": sorted(values), **({"conflicts": sorted(clash)} if clash else {})}
+        self.s.put("source_edits", edit["key"], dict(self._plain(edit), synced=values, **({"refused": refused} if refused else {})),
+                   status="refused" if refused else "conflict" if clash else "synced")
+        return {"synced": bool(values), "properties": sorted(values), **({"conflicts": sorted(clash)} if clash else {}), **({"refused": refused} if refused else {})}
 
     @decision
     def source_silent(self, item):
@@ -940,10 +998,11 @@ class Service:
         self._need(who, "watch.run", "watch")
         self._after_load()
         slot = int(self.s.clock() // (60 * self.s.setting("watch_every_minutes")))
-        return self._queue("watch.parity", {}, f"watch:{slot}", who)
+        last = self.s.x("SELECT COALESCE(MAX(seq), 0) FROM journal").fetchone()[0]
+        return self._queue_for("watch.parity", f"{slot}:{last}:{len(self.s.list('source_edits'))}", who)
 
     def _watch(self):
-        found = W.drift(self._loaded(), self._source_now(), self.hub.objects, set(self.s.setting("watch_baseline") or []))
+        found = [d for d in W.drift(self._loaded(), self._source_now(), self.hub.objects, set(self.s.setting("watch_baseline") or [])) if not self._only_in_hubspot(d)]
         runs = self.s.list("watch_runs")
         if self.s.setting("watch_baseline") is None:
             keys = sorted(W.diff(self._loaded(), self._source_now(), self.hub.objects))
@@ -976,6 +1035,8 @@ class Service:
         ref = f"{key}:{d['found_at']:.0f}"
         if action != "accept" and d["kind"] == "changed" and self.hub.objects[obj].get(zid, {}).get(d["prop"]) != d["hubspot"]:
             raise ValueError("HubSpot changed since this check. Run the watch again.")
+        if action == "sync" and d["kind"] == "changed" and d["source"] is None and HUBSPOT[obj][d["prop"]].get("required"):
+            raise ValueError(f"HubSpot requires {d['prop']}. Fill it in the source, or accept the difference.")
         if action == "sync" and d["kind"] == "changed":
             self._write(who, "drift", ref, obj, zid, {d["prop"]: d["source"]})
         elif action == "sync":

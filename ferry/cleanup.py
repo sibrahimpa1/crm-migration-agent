@@ -38,7 +38,7 @@ def e164(v):
     if not s.startswith("+"):
         return None                      # no country code: a person has to say which country
     digits = re.sub(r"[\s\-().]", "", s[1:].replace("(0)", ""))   # "(0)" is the trunk zero, dropped in E.164
-    if not digits.isdigit() or not 8 <= len(digits) <= 15:
+    if not re.fullmatch(r"[1-9][0-9]{7,14}", digits):
         return None
     out = "+" + digits
     return out if out != s else None
@@ -60,7 +60,8 @@ def collapse_repeats(v):
 def _fix(rule, field, rec):
     v = rec.get(field, "")
     if rule == "email_double_at":
-        return v.replace("@@", "@") if "@@" in v else None
+        t = v.replace("@@", "@")
+        return t if t != v and t.count("@") == 1 else None
     if rule == "email_case":
         t = v.strip().lower()
         return t if v and t != v and "@@" not in v else None

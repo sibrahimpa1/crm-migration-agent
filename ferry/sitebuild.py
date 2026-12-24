@@ -33,7 +33,8 @@ FIXED = [
 def move_data():
     """What happens around the load in the demo, for web/move.js."""
     return {"existing": MT.EXISTING, "suffix": sorted(MT.SUFFIX), "required": CU.REQUIRED, "changes": CU.CHANGES, "created": CU.NEW,
-            "hub_edits": CU.HUB_EDITS, "hub_created": CU.HUB_CREATED, "events": W.EVENTS, "silent": W.SILENT, "reject": ["C037"]}
+            "hub_edits": CU.HUB_EDITS, "hub_created": CU.HUB_CREATED, "events": W.EVENTS, "silent": W.SILENT, "reject": ["C037"],
+            "snapshot_at": CU.SNAPSHOT_AT}
 
 
 def payload():

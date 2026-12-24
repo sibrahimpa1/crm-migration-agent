@@ -10,8 +10,10 @@ web/engine.js holds the same code for the page."""
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from .data import HUBSPOT
+from .matching import fold
 
 RULES = {"newest": "Newest", "oldest": "Oldest", "longest": "Longest", "main": "From the main record"}
 DEFAULT_RULE = "newest"
@@ -20,7 +22,7 @@ LIKELY = 60
 
 
 def _name(v):
-    return re.sub(r"[^a-z ]", "", (v or "").lower()).strip()
+    return "".join(c for c in fold(v) if c == " " or unicodedata.category(c)[0] in "LM").strip()
 
 
 def _near(a, b):

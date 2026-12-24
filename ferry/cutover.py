@@ -42,6 +42,19 @@ def targets(m, obj, field):
     return [r["to"] for r in m["fields"][obj] if field in reads(r) and r["to"] in HUBSPOT[obj]]
 
 
+def unwritable(m, obj, to, rec, value):
+    """Why a change in the source can't be carried into this property, or None. A value that can't be read,
+    has no option or is required must not empty what HubSpot holds; one the source really cleared may."""
+    probs, blank = convert(obj, rec, m)[1], value in (None, "")
+    for r in (r for r in m["fields"][obj] if r["to"] == to):
+        raw, mine = rec.get(r["from"], ""), [p for p in probs if p["field"] == r["from"] and p["level"] != "info"]
+        if any(p["level"] == "error" for p in mine) or (blank and mine):       # a default for blanks isn't what was typed
+            return mine[0]["text"]
+        if blank and raw and r.get("transform") != "formula":
+            return f"“{raw[:60]}” can't go into {to}."
+    return f"HubSpot requires {to}." if blank and HUBSPOT[obj][to].get("required") else None
+
+
 def plan(m, changes=CHANGES, new=NEW, hub_edits=HUB_EDITS, hub_created=HUB_CREATED, decisions=None, export=None):
     """What the delta run will do: updates, creates, conflicts (with any decision), HubSpot-only edits
     kept, and records to write back to the source."""

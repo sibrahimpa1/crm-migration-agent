@@ -11,36 +11,36 @@ var FerryMove = (function () {
 
   /* ---- records HubSpot already has (matching.py) */
   function domain(v) { return (v || "").trim().toLowerCase().replace(/^www\./, ""); }
-  function nameKey(v) { var s = {}; ((v || "").toLowerCase().match(/[a-z]+/g) || []).forEach(function (t) { if (D.move.suffix.indexOf(t) < 0) s[t] = 1; }); return Object.keys(s).sort().join(" "); }
+  function nameKey(v) { var s = {}; E.fold(v).replace(/[^\p{L}\p{M}]+/gu, " ").split(" ").forEach(function (t) { if (t && D.move.suffix.indexOf(t) < 0) s[t] = 1; }); return Object.keys(s).sort().join(" "); }
   function domOf(e) { return e && e.indexOf("@") >= 0 ? e.split("@").pop().toLowerCase() : ""; }
+  /* one HubSpot record goes to one source record: exact matches first, then likely ones in order */
   function match(reh, ex, decisions) {
-    var X = D.move.existing, out = { companies: [], contacts: [] }, taken = {}, cities = {}, names = {};
+    var X = D.move.existing, cities = {}, names = {}, out = {}, untouched = {};
     ex.Accounts.forEach(function (a) { cities[a.id] = a.Billing_City; }); ex.Contacts.forEach(function (c) { names[c.id] = [c.First_Name, c.Last_Name]; });
-    reh.objects.companies.forEach(function (row) {
-      if (row.status === "error") return;
-      var p = row.props;
-      X.companies.some(function (e) {
-        var ep = e.props, reason, action;
-        if (p.domain && domain(ep.domain) === domain(p.domain)) { action = "update"; reason = "Same domain (" + domain(p.domain) + ")."; }
-        else if (nameKey(ep.name) === nameKey(p.name) && ep.city === cities[row.id]) { action = decisions[row.id] || "review"; reason = "Same name and city (" + ep.city + "), different domain (" + domain(ep.domain) + " vs " + domain(p.domain) + ")."; }
-        else return false;
-        out.companies.push({ id: row.id, action: action, hs_id: e.hs_id, name: p.name, hs_name: ep.name, reason: reason }); taken[e.hs_id] = 1; return true;
+    var same = {
+      companies: function (row, p, ep) {
+        if (p.domain && domain(ep.domain) === domain(p.domain)) return [true, "Same domain (" + domain(p.domain) + ")."];
+        if (nameKey(ep.name) && nameKey(ep.name) === nameKey(p.name) && ep.city === cities[row.id]) return [false, "Same name and city (" + ep.city + "), different domain (" + domain(ep.domain) + " vs " + domain(p.domain) + ")."];
+      },
+      contacts: function (row, p, ep) {
+        var n = names[row.id];
+        if (p.email && ep.email.toLowerCase() === p.email.toLowerCase()) return [true, "Same email" + (ep.email !== p.email ? " (different case)" : "") + "."];
+        if (n[1] && E.fold(ep.firstname) === E.fold(n[0]) && E.fold(ep.lastname) === E.fold(n[1]) && (!p.email || domOf(ep.email) === domOf(p.email)))
+          return [false, !p.email ? "Same name; the source record has no email, HubSpot has " + ep.email + "." : "Same name at the same company domain, different address (" + ep.email + " vs " + p.email + ")."];
+      },
+    };
+    ["companies", "contacts"].forEach(function (o) {
+      var rows = reh.objects[o].filter(function (r) { return r.status !== "error" && !r.merged_into; }), exact = {}, given = {}, met = {};
+      rows.forEach(function (row) { X[o].some(function (e) { var g = same[o](row, row.props, e.props); if (!g || !g[0] || given[e.hs_id]) return false; exact[row.id] = [e, g[1]]; given[e.hs_id] = 1; return true; }); });
+      out[o] = [];
+      rows.forEach(function (row) {
+        var hit = exact[row.id], action = "update";
+        if (!hit) X[o].some(function (e) { var g = same[o](row, row.props, e.props); if (!g || g[0] || given[e.hs_id]) return false; hit = [e, g[1]]; action = decisions[row.id] || "review"; if (action !== "separate") given[e.hs_id] = 1; return true; });
+        if (!hit) return; met[hit[0].hs_id] = 1;
+        out[o].push({ id: row.id, action: action, hs_id: hit[0].hs_id, name: o === "companies" ? row.props.name : names[row.id].join(" ").trim(), hs_name: hit[0].props[o === "companies" ? "name" : "email"], reason: hit[1] });
       });
+      untouched[o] = X[o].filter(function (e) { return !met[e.hs_id]; }).map(function (e) { return e.hs_id; });
     });
-    reh.objects.contacts.forEach(function (row) {
-      if (row.status === "error" || row.merged_into) return;
-      var p = row.props, n = names[row.id], label = (n[0] + " " + n[1]).trim();
-      X.contacts.some(function (e) {
-        var ep = e.props, reason, action;
-        if (p.email && ep.email.toLowerCase() === p.email) { action = "update"; reason = "Same email" + (ep.email !== p.email ? " (different case)" : "") + "."; }
-        else if (ep.firstname === n[0] && ep.lastname === n[1] && n[1] && (!p.email || domOf(ep.email) === domOf(p.email))) {
-          action = decisions[row.id] || "review";
-          reason = !p.email ? "Same name; the source record has no email, HubSpot has " + ep.email + "." : "Same name at the same company domain, different address (" + ep.email + " vs " + p.email + ").";
-        } else return false;
-        out.contacts.push({ id: row.id, action: action, hs_id: e.hs_id, name: label, hs_name: ep.email, reason: reason }); taken[e.hs_id] = 1; return true;
-      });
-    });
-    var untouched = {}; Object.keys(X).forEach(function (o) { untouched[o] = X[o].filter(function (e) { return !taken[e.hs_id]; }).map(function (e) { return e.hs_id; }); });
     return { matches: out, untouched: untouched };
   }
   function openReviews(plan) { return plan.matches.companies.concat(plan.matches.contacts).filter(function (m) { return m.action === "review"; }); }
@@ -64,9 +64,20 @@ var FerryMove = (function () {
     D.move.required[KEY[obj]].forEach(function (f) { if (!rec[f]) problems.push("Zoho requires " + f + ", and this HubSpot record has none: it can't be written back."); });
     return [rec, problems];
   }
-  function deltaPlan(m, ex, decisions) {
+  /* Why a change can't be carried into a property; it must not empty what HubSpot holds. */
+  function unwritable(m, obj, to, rec, value) {
+    var probs = E.convert(obj, rec, m)[1], blank = value == null || value === "", why = null;
+    m.fields[obj].filter(function (r) { return r.to === to; }).some(function (r) {
+      var raw = rec[r.from] || "", mine = probs.filter(function (p) { return p.field === r.from && p.level !== "info"; });
+      if (mine.some(function (p) { return p.level === "error"; }) || (blank && mine.length)) why = mine[0].text;
+      else if (blank && raw && r.transform !== "formula") why = "“" + Array.from(raw).slice(0, 60).join("") + "” can't go into " + to + ".";
+      return why;
+    });
+    return why || (blank && D.hubspot[obj][to].required ? "HubSpot requires " + to + "." : null);
+  }
+  function deltaPlan(m, ex, decisions, edits) {
     var M = D.move, edited = {}, items = [], touched = {}, now = {};
-    M.hub_edits.forEach(function (e) { edited[e.obj + ":" + e.id + ":" + e.prop] = e; });
+    edits.forEach(function (e) { edited[e.obj + ":" + e.id + ":" + e.prop] = e; });
     ORDER.forEach(function (o) { ex[KEY[o]].forEach(function (r) { now[o + ":" + r.id] = Object.assign({}, r); }); });
     M.changes.forEach(function (c) {
       var rec = now[c.obj + ":" + c.id]; rec[c.field] = c.value;
@@ -91,7 +102,7 @@ var FerryMove = (function () {
     var out = {}, exp = E.rehearse(m, source).objects;
     ORDER.forEach(function (obj) {
       var got = hub[obj], recs = {};
-      source[KEY[obj]].forEach(function (r) { recs[r.id] = 1; });
+      source[KEY[obj]].forEach(function (r) { recs[r.id] = r; });
       exp[obj].forEach(function (row) {
         var id = row.id, k = obj + ":" + id;
         if (row.merged_into) return;
@@ -99,6 +110,11 @@ var FerryMove = (function () {
         Object.keys(row.props).forEach(function (p) {
           if (p === "zoho_id" || p === "company_zoho_id" || got[id][p] === row.props[p]) return;
           out[k + ":" + p] = { key: k + ":" + p, obj: obj, id: id, prop: p, kind: "changed", source: row.props[p], hubspot: has(got[id], p) ? got[id][p] : null };
+        });
+        m.fields[obj].forEach(function (r) {                   // cleared in the source
+          var p = r.to, f = E.reads(r), v = row.props[p];
+          if (has(D.hubspot[obj], p) && p !== "company_zoho_id" && (v == null || v === "") && got[id][p] != null && got[id][p] !== "" && f.length && !f.some(function (x) { return recs[id][x]; }))
+            out[k + ":" + p] = { key: k + ":" + p, obj: obj, id: id, prop: p, kind: "changed", source: null, hubspot: got[id][p] };
         });
       });
       Object.keys(got).filter(function (i) { return !recs[i] && /^[ACD]/.test(i); }).sort().forEach(function (i) { var k = obj + ":" + i, g = got[i]; out[k] = { key: k, obj: obj, id: i, kind: "deleted in source", source: null, hubspot: g.dealname || g.name || g.email || null }; });
@@ -225,7 +241,8 @@ var FerryMove = (function () {
   };
   P.state = function () {
     var r = this.run; if (!r) return null;
-    if (r.state === "done" && this.batches.filter(function (b) { return b.n >= r.first; }).every(function (b) { return b.rolled_back; })) return null;
+    var mine = this.batches.filter(function (b) { return b.n >= r.first; });
+    if (r.state !== "running" && mine.length && mine.every(function (b) { return b.rolled_back; })) return null;
     return r.state;
   };
   P.start = function (who, m, ex, decisions, size) {
@@ -245,6 +262,9 @@ var FerryMove = (function () {
     this.runs++; chunks.forEach(function (c, i) { c.n = done + i + 1; c.run = self.runs; });
     this.run = { n: this.runs, first: done + 1, chunks: chunks, mapping: clone(m), export: ex, version: E.version(m), state: "running", matches: plan };
   };
+  P.pause = function () { if (this.state() !== "running") refuse("No load is running."); this.run.state = "paused"; };
+  P.stuck = function () { var r = this.run, b = r && this.batches.filter(function (x) { return x.n >= r.first && x.rolled_back; })[0]; return b ? "Batch " + b.n + " was rolled back. Roll back the others too and start the load again." : null; };
+  P.resume = function () { if (this.state() !== "paused") refuse("The load isn't paused."); if (this.stuck()) refuse(this.stuck()); this.run.state = "running"; };
   P.next = function () { var got = {}; this.batches.forEach(function (b) { got[b.n] = 1; }); return this.run && this.run.chunks.filter(function (c) { return !got[c.n]; })[0]; };
   /* One batch. {limited: true} is the 429 HubSpot answers once: the same batch goes again. */
   P.step = function () {
@@ -272,6 +292,7 @@ var FerryMove = (function () {
   };
   P.canRollback = function (n) {
     var b = this.batches.filter(function (x) { return x.n === n; })[0]; if (!b || b.rolled_back) return "Already rolled back.";
+    if (this.state() === "running") return "Pause the load first: the next batches link to this one.";
     var later = this.batches.filter(function (x) { return !x.rolled_back && x.n > n && ORDER.indexOf(x.obj) > ORDER.indexOf(b.obj); });
     if (later.length) return "Roll back batch " + later[later.length - 1].n + " first: its records link to this one.";
     var seq = {}, ref = b.run + ":" + n, t = {}; this.events.forEach(function (e) { if (e.cause === "load" && e.ref === ref) seq[e.record] = e.seq; });
@@ -286,12 +307,28 @@ var FerryMove = (function () {
     });
     b.rolled_back = true;
   };
-  P.hubspotChanged = function (edits) { var self = this; edits.forEach(function (e) { var p = {}; p[e.prop] = e.value; if (has(self.hub[e.obj], e.id)) self.write(e.by, "hubspot", e.at + ":" + e.prop, e.obj, e.id, p); }); };
+  P.hubspotChanged = function (edits) { var self = this; edits.forEach(function (e) {
+    var p = {}; p[e.prop] = e.value; if (!has(self.hub[e.obj], e.id)) return;
+    var ref = self.ref(e.at + ":" + e.prop), same = self.events.filter(function (x) { return x.cause === "hubspot" && x.obj === e.obj && x.record === e.id && x.ref.split("#")[0] === ref; });
+    if (same.some(function (x) { return x.changes[e.prop][1] === e.value; })) return;      // the history was read before
+    self.write(e.by, "hubspot", ref + (same.length ? "#" + (same.length + 1) : ""), e.obj, e.id, p);
+  }); };
+  P.hubEdits = function () {
+    var out = {}, last = {}, self = this; D.move.hub_edits.forEach(function (e) { out[e.obj + ":" + e.id + ":" + e.prop] = e; });
+    this.events.forEach(function (e) { Object.keys(e.changes).forEach(function (p) { last[e.obj + ":" + e.record + ":" + p] = [e, p]; }); });
+    Object.keys(last).forEach(function (k) { var e = last[k][0], p = last[k][1]; if (e.cause === "hubspot" && has(self.hub[e.obj], e.record)) out[k] = { obj: e.obj, id: e.record, prop: p, value: e.changes[p][1], at: e.ref.slice(0, e.ref.lastIndexOf(":")), by: e.actor }; });
+    return Object.keys(out).map(function (k) { return out[k]; });
+  };
+  P.onlyInHubspot = function (d) {
+    if (d.kind !== "changed") return false;
+    var es = this.events.filter(function (e) { return e.obj === d.obj && e.record === d.id && has(e.changes, d.prop); }), i = es.length; while (i && es[i - 1].cause === "hubspot") i--;
+    return i < es.length && nul(es[i].changes[d.prop][0]) === d.source;
+  };
   P.ref = function (key) { return this.run.n === 1 ? key : key + "@" + this.run.n; };
   P.runDelta = function () {
     if (this.state() !== "done") refuse("Nothing is loaded yet.");
     if (this.delta) return; var self = this;
-    this.delta = deltaPlan(this.run.mapping, this.run.export, this.conflicts).map(function (i) {
+    this.delta = deltaPlan(this.run.mapping, this.run.export, this.conflicts, this.hubEdits()).map(function (i) {
       if (i.kind === "update" && !has(self.hub[i.obj], i.id)) i.status = "not in HubSpot";
       else if (i.kind === "update" || i.kind === "create") { self.write(i.by, "delta", self.ref(i.key), i.obj, i.id, i.kind === "create" ? i.props : i.values); i.status = "applied"; }
       else if (i.kind === "conflict") i.status = "needs a decision";
@@ -307,11 +344,12 @@ var FerryMove = (function () {
     this.conflicts[key] = keep; i.keep = keep; i.status = "kept " + keep; p[i.prop] = i.source;
     if (keep === "source" && has(this.hub[i.obj], i.id)) this.write("system", "conflict", this.ref(key), i.obj, i.id, p);
   };
+  function early(at) { return !!at && at < D.move.snapshot_at; }      // the export already has it
   P.sourceNow = function () {
     var out = clone(this.run.export), self = this, edits = [];
     D.move.created.forEach(function (n) { out[KEY[n.obj]].push(clone(n.record)); });
     D.move.changes.forEach(function (c) { var x = {}; x[c.field] = c.value; edits.push({ obj: c.obj, id: c.id, changes: x, at: c.at }); });
-    edits.concat(this.edits).map(function (e, i) { return [e.at || "", i, e]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]; }).forEach(function (x) {
+    edits.concat(this.edits).filter(function (e) { return !early(e.at); }).map(function (e, i) { return [e.at || "", i, e]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]; }).forEach(function (x) {
       var e = x[2], rec = out[KEY[e.obj]].filter(function (r) { return r.id === e.id; })[0];
       if (rec) { Object.assign(rec, e.changes); if (e.at && has(rec, "Modified")) rec.Modified = e.at; }
     });
@@ -326,7 +364,7 @@ var FerryMove = (function () {
     this.edits.push(ed); return this.sync(ed);
   };
   P.sync = function (ed) {
-    var self = this;
+    var self = this; if (early(ed.at)) { ed.status = "superseded"; return ed; }
     var m = this.run.mapping, now = this.sourceNow(), rows = E.rehearse(m, now).objects[ed.obj], id = ed.id, row = rows.filter(function (r) { return r.id === id; })[0], vals = {}, clash = false;
     if (ed.obj === "contacts" && !has(this.hub.contacts, id) && row && row.merged_into) id = row.merged_into;
     if (!has(this.hub[ed.obj], id)) return ed;
@@ -334,13 +372,15 @@ var FerryMove = (function () {
     if (!row || !fields.length) { ed.status = "superseded"; return ed; }
     row = rows.filter(function (r) { return r.id === id; })[0];
     fields.forEach(function (f) { targets(m, ed.obj, f).forEach(function (t) { vals[t] = nul(row.props[t]); }); });
+    var rec = now[KEY[ed.obj]].filter(function (r) { return r.id === ed.id; })[0], refused = null;
+    Object.keys(vals).forEach(function (t) { var why = unwritable(m, ed.obj, t, rec, vals[t]); if (why) { (refused = refused || {})[t] = why; delete vals[t]; } });
     Object.keys(vals).forEach(function (t) {
       var e = self.lastByPerson(ed.obj, id, t), cur = nul(self.hub[ed.obj][id][t]); if (!e || cur === vals[t]) return;
       (self.delta = self.delta || []).push({ kind: "conflict", key: ed.obj + ":" + id + ":" + t + ":" + ed.key, obj: ed.obj, id: id, prop: t, source: vals[t], hubspot: cur, source_by: ed.by, source_at: ed.at, hub_by: e.actor, hub_at: e.ref.slice(0, e.ref.lastIndexOf(":")), keep: null, status: "needs a decision" });
       delete vals[t]; clash = true;
     });
     if (Object.keys(vals).length) this.write(ed.by || "source", "notification", this.ref(ed.key), ed.obj, id, vals);
-    ed.status = clash ? "conflict" : "synced"; return ed;
+    if (refused) ed.refused = refused; ed.status = refused ? "refused" : clash ? "conflict" : "synced"; return ed;
   };
   P.silent = function (i) {
     if (i.kind === "delete") { this.deleted[i.obj + ":" + i.id] = i; return; }
@@ -349,7 +389,7 @@ var FerryMove = (function () {
   P.watch = function () {
     if (this.state() !== "done") refuse("Nothing is loaded yet."); var self = this, src = this.sourceNow(), fresh = 0;
     if (!this.baseline) { this.baseline = Object.keys(diff(this.run.mapping, src, this.hub)).sort(); return { baseline: this.baseline.length }; }
-    drift(this.run.mapping, src, this.hub, this.baseline).forEach(function (d) {
+    drift(this.run.mapping, src, this.hub, this.baseline).filter(function (d) { return !self.onlyInHubspot(d); }).forEach(function (d) {
       if (self.drifts.some(function (x) { return x.key === d.key && x.status === "open"; })) return;
       self.drifts = self.drifts.filter(function (x) { return x.key !== d.key; }); d.found_at = self.clock(); d.status = "open"; self.drifts.push(d); fresh++;
     });
@@ -359,6 +399,7 @@ var FerryMove = (function () {
     var d = this.drifts.filter(function (x) { return x.key === key; })[0], p = {}, row; if (!d || d.status !== "open") refuse("This drift is already decided."); if (d.actions.indexOf(action) < 0) refuse("Choose " + d.actions.join(" or ") + ".");
     var ref = key + ":" + d.found_at.toFixed(0);
     if (action !== "accept" && d.kind === "changed" && nul((this.hub[d.obj][d.id] || {})[d.prop]) !== d.hubspot) refuse("HubSpot changed since this check. Run the watch again.");
+    if (action === "sync" && d.kind === "changed" && d.source == null && D.hubspot[d.obj][d.prop].required) refuse("HubSpot requires " + d.prop + ". Fill it in the source, or accept the difference.");
     if (action === "sync" && d.kind === "changed") { p[d.prop] = d.source; this.write(who, "drift", ref, d.obj, d.id, p); }
     else if (action === "sync") {
       row = E.rehearse(this.run.mapping, this.sourceNow()).objects[d.obj].filter(function (r) { return r.id === d.id; })[0];

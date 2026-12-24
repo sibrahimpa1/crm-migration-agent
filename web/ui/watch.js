@@ -16,7 +16,7 @@
       else if (i.kind === "kept") out.push(Object.assign(o, { prop: i.prop, right: [i.value, i.by, i.at], result: "HubSpot kept" }));
       else out.push(Object.assign(o, { right: ["New " + E.ONE[i.obj] + ", " + (U.nameOf(i.obj, i.props) || i.id), i.via, i.at], result: i.status === "refused" ? "Zoho refused it" : "Written to Zoho", bad: i.status === "refused" && i.problems.find((p) => p.includes("can't be written back")), plain: true }));
     });
-    mv.edits.filter((e) => e.via === "webhook" && e.status !== "conflict").forEach((e) => { var f = Object.keys(e.changes)[0]; out.push({ at: e.at, key: e.key, obj: e.obj, id: e.id, prop: f, left: [e.changes[f], e.by, e.at], result: e.status === "synced" ? "Carried over" : "Superseded" }); });
+    mv.edits.filter((e) => e.via === "webhook" && e.status !== "conflict").forEach((e) => { var f = Object.keys(e.changes)[0]; out.push({ at: e.at, key: e.key, obj: e.obj, id: e.id, prop: f, left: [e.changes[f], e.by, e.at], result: e.status === "synced" ? "Carried over" : e.status === "refused" ? "HubSpot would refuse it" : e.status === "received" ? "Waiting" : "Superseded", bad: e.refused && Object.values(e.refused).join(" ") }); });
     mv.drifts.forEach((d) => { var gone = d.kind === "deleted in source";
       out.push({ at: "2026-12-04T09:00", key: d.key, obj: d.obj, id: d.id, prop: d.prop, kind: "drift", open: d.status === "open", actions: d.actions, left: [gone ? "Deleted" : d.kind === "missing" ? "Exists" : d.source], right: [gone ? d.hubspot : d.kind === "missing" ? "Missing" : d.hubspot], result: { sync: "Carried over", archive: "Archived", accept: "Left as it is" }[d.decided] }); });
     return out.sort((a, b) => !!b.open - !!a.open || (a.at < b.at ? 1 : -1));

@@ -194,6 +194,8 @@ var FerryEngine = (function () {
       });
       if (obj === "contacts") groups = mergeRows(rows, m, ex.Contacts);
       rows.forEach(function (row) { var p = row.problems; row.status = p.some(function (x) { return x.level === "error"; }) ? "error" : p.some(function (x) { return x.level === "warn"; }) ? "warn" : "ok"; });
+      var lost = {}; rows.forEach(function (r) { if (r.status === "error") lost[r.id] = 1; });
+      rows.forEach(function (r) { if (r.merged_into && lost[r.merged_into]) { r.problems.push({ level: "error", field: "merge", text: "Merged into " + r.merged_into + ", which would fail." }); r.status = "error"; } });
       ids[obj] = {}; rows.forEach(function (r) { if (r.status !== "error") ids[obj][r.id] = 1; });
       out[obj] = rows;
       totals[obj] = { ok: 0, warn: 0, error: 0, merged: 0 };
@@ -204,7 +206,8 @@ var FerryEngine = (function () {
 
   /* ---- one person entered twice (dedupe.py) */
   var RULES = { newest: "Newest", oldest: "Oldest", longest: "Longest", main: "From the main record" }, LIKELY = 60;
-  function name(v) { return (v || "").toLowerCase().replace(/[^a-z ]/g, "").trim(); }
+  function fold(v) { return (v || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").trim(); }   // matching.py
+  function name(v) { return fold(v).replace(/[^\p{L}\p{M} ]/gu, "").trim(); }
   function digits(v) { return (v || "").replace(/[^0-9]/g, ""); }
   /* a mobile that is also the phone may be the office line, which colleagues share */
   function mobile(p) { var m = digits(p.mobilephone); return m === digits(p.phone) ? "" : m; }
@@ -391,6 +394,6 @@ var FerryEngine = (function () {
     var o = {}; ["fields", "stages", "owners", "constants", "approved_owners", "fill_empty", "dedupe"].forEach(function (k) { if (has(m, k)) o[k] = m[k]; });
     return sha1(canon(o)).slice(0, 8);
   }
-  return { init: init, checkMapping: checkMapping, blocking: blocking, rehearse: rehearse, convert: convert, money: money, reads: reads, edit: edit, fitting: fitting, fits: fits, canon: canon, sha1: sha1, version: version, pairProblems: pairProblems, RULES: RULES, usedValues: usedValues, domainFromUrl: domainFromUrl, ORDER: ORDER, OBJECTS: OBJECTS, ONE: ONE };
+  return { fold: fold, init: init, checkMapping: checkMapping, blocking: blocking, rehearse: rehearse, convert: convert, money: money, reads: reads, edit: edit, fitting: fitting, fits: fits, canon: canon, sha1: sha1, version: version, pairProblems: pairProblems, RULES: RULES, usedValues: usedValues, domainFromUrl: domainFromUrl, ORDER: ORDER, OBJECTS: OBJECTS, ONE: ONE };
 })();
 if (typeof module !== "undefined") module.exports = FerryEngine;

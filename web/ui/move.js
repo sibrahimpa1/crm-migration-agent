@@ -36,7 +36,7 @@
     return `<section class="card cross" aria-label="Load"><div class="lanehead"><b>${U.tile("database", "from")}Zoho CRM</b><span class="muted small">${st === "running" ? (next && next.retried ? "HubSpot asked to slow down, same batch again" : "Batch " + (next ? next.n - mv.run.first + 1 : "") + " of " + chunks.length) : st === "paused" ? "Paused" : st === "done" ? "Loaded" : ""}</span><b>HubSpot${U.tile("database", "to")}</b></div>
       ${E.ORDER.map((o) => { var cs = chunks.filter((c) => c.obj === o), at = (f) => cs.filter(f).map(box).join(""), sent = cs.reduce((a, c) => a + (done[c.n] && !done[c.n].rolled_back ? done[c.n].ok : 0), 0), all = cs.reduce((a, c) => a + c.ids.length, 0);
         return `<div class="lane"><div class="pier l">${at((c) => (!done[c.n] || done[c.n].rolled_back) && !(next && next.n === c.n))}</div><div class="sea${st === "running" && cs.some((c) => next && next.n === c.n) ? " go" : ""}"><span class="lbl">${U.OBJ[o]}</span>${at((c) => next && next.n === c.n)}</div><div class="pier r">${at((c) => done[c.n] && !done[c.n].rolled_back)}<span class="tot">${sent} of ${all}</span></div></div>`; }).join("")}
-      ${st === "running" ? `<div class="card-foot">${U.btn("Pause", "pause", { perm: "migration.run", key: "go", icon: "pause" })}</div>` : st === "paused" ? `<div class="card-foot">${U.btn("Resume", "resume", { perm: "migration.run", cls: "primary", key: "go", icon: "play" })}</div>` : ""}</section>`;
+      ${st === "running" ? `<div class="card-foot">${U.btn("Pause", "pause", { perm: "migration.run", key: "go", icon: "pause" })}</div>` : st === "paused" ? `<div class="card-foot">${U.btn("Resume", "resume", { perm: "migration.run", cls: "primary", key: "go", icon: "play", off: mv.stuck() || "" })}${mv.stuck() ? `<span class="muted small">${esc(mv.stuck())}</span>` : ""}</div>` : ""}</section>`;
   }
   function batchPane() {
     var b = S.mv.batches.find((x) => x.n === S.batch); if (!b) return "";
@@ -71,12 +71,12 @@
       if (done) { U.log("load finished"); U.toast("Loaded"); } else if (b) sail();
     }, still() ? 120 : 620);
   }
-  U.start = () => { S.mv.start(S.user, S.m, S.ex, S.decisions, SIZE); S.batch = null; };
+  U.start = () => { S.mv.start(S.user, S.m, S.ex, S.decisions, SIZE); S.batch = null; S.undo = []; S.redo = []; };   // from here on, History undoes
   Object.assign(U.acts, {
     sign: () => { if (S.blocks.length || S.clash.length) return; U.change("mapping.signoff", "Version " + S.version + " signed off", () => { S.approval = { by: S.user, version: S.version }; }); },
     load: () => { if (checks().some((c) => !c.ok)) return; if (U.act("migration.run", "Load started", U.start)) sail(); },
-    pause: () => U.act("migration.run", "Load paused", () => (S.mv.run.state = "paused")),
-    resume: () => { if (U.act("migration.run", "Load resumed", () => (S.mv.run.state = "running"))) sail(); },
+    pause: () => U.act("migration.run", "Load paused", () => S.mv.pause()),
+    resume: () => { if (U.act("migration.run", "Load resumed", () => S.mv.resume())) sail(); },
     batch: (d) => { S.batch = S.batch === +d.n ? null : +d.n; U.render(); },
     rollback: (d) => { glide(() => U.act("batch.rollback", "Batch " + d.n + " rolled back", () => S.mv.rollback(S.user, +d.n))); },
     leftcsv: () => U.download("ferry-left-behind.csv", ["object", "record", "why"], S.left),

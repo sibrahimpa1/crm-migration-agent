@@ -2,7 +2,7 @@
 const fs = require("fs");
 const F = require("../web/formula.js"), E = require("../web/engine.js"), MV = require("../web/move.js");
 const [cin, cout] = process.argv.slice(2);
-const { D, mappings = [], formulas = [], edits = [], scenario } = JSON.parse(fs.readFileSync(cin, "utf8"));
+const { D, mappings = [], formulas = [], edits = [], scenario, export: odd } = JSON.parse(fs.readFileSync(cin, "utf8"));
 E.init(D);
 MV.init(D);
 
@@ -20,6 +20,7 @@ const play = ({ mapping, decisions, size, clock, steps }) => {
     let r = null;
     try {
       if (what === "load") { mv.start(a[0], mapping, D.export, decisions, size); while (mv.run.state === "running") mv.step(); }
+      else if (what === "begin") { mv.start("nina", mapping, D.export, decisions, size); while (mv.batches.length < a[0]) mv.step(); }
       else if (what === "restore") { r = mv.restorePlan(a[1], a[2], a[3], a[4]); mv.restore(a[0], r); }
       else if (what === "plan") r = mv.restorePlan(...a);
       else if (what === "lineage") r = mv.lineage(D.export, [], ...a);
@@ -31,6 +32,6 @@ const play = ({ mapping, decisions, size, clock, steps }) => {
   return { out, events: mv.events, hub: mv.hub, delta: mv.delta, drifts: mv.drifts, state: mv.state(), rolled: mv.batches.filter((b) => b.rolled_back).map((b) => b.n) };
 };
 fs.writeFileSync(cout, JSON.stringify({
-  mappings: mappings.map((m) => ({ issues: E.checkMapping(m), rehearsal: E.rehearse(m), version: E.version(m), matches: MV.match(E.rehearse(m), D.export, {}) })),
+  mappings: mappings.map((m) => ({ issues: E.checkMapping(m), rehearsal: E.rehearse(m, odd), version: E.version(m), matches: MV.match(E.rehearse(m, odd), odd || D.export, {}) })),
   formulas: formulas.map(trial), edits: edits.map(edited), scenario: scenario ? play(scenario) : null,
 }));

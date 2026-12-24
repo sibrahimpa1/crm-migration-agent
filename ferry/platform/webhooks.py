@@ -29,7 +29,7 @@ def verify(header, body, secret, now, tolerance=300):
         raise BadSignature("missing or malformed signature header")
     if abs(now - ts) > tolerance:
         raise BadSignature("timestamp outside the five-minute window")
-    if not hmac.compare_digest(sign(secret, ts, body), f"t={ts},v1={parts.get('v1', '')}"):
+    if not hmac.compare_digest(sign(secret, ts, body).encode(), f"t={ts},v1={parts.get('v1', '')}".encode()):
         raise BadSignature("signature does not match")
     return ts
 
