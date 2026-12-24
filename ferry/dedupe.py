@@ -33,11 +33,17 @@ def _near(a, b):
     return a[i + 1:] == b[i + 1:] or a[i + 1:] == b[i:] or a[i:] == b[i + 1:]
 
 
+def _mobile(p):
+    """The person's own number. One that is also their phone may be the office line, which colleagues share."""
+    m, office = (re.sub(r"[^0-9]", "", p.get(k) or "") for k in ("mobilephone", "phone"))
+    return "" if m == office else m
+
+
 def evidence(a, b):
     """(score, why, why not) for two converted contacts."""
     score, pro, con = 0, [], []
     fa, fb, la, lb = _name(a.get("firstname")), _name(b.get("firstname")), _name(a.get("lastname")), _name(b.get("lastname"))
-    ea, eb, ma, mb = a.get("email"), b.get("email"), re.sub(r"[^0-9]", "", a.get("mobilephone") or ""), re.sub(r"[^0-9]", "", b.get("mobilephone") or "")
+    ea, eb, ma, mb = a.get("email"), b.get("email"), _mobile(a), _mobile(b)
     if ea and ea == eb:
         return 100, ["Same email"], []
     if la and la == lb and fa and fa == fb:
@@ -66,7 +72,7 @@ def _pairs(rows, chosen=()):
     seen, out, where = {}, [], {r["id"]: i for i, r in enumerate(rows)}
     for r in rows:
         p = r["props"]
-        for k in (("e", p.get("email")), ("m", re.sub(r"[^0-9]", "", p.get("mobilephone") or "")), ("c", p.get("company_zoho_id"))):
+        for k in (("e", p.get("email")), ("m", _mobile(p)), ("c", p.get("company_zoho_id"))):
             if k[1]:
                 seen.setdefault(k, []).append(r["id"])
     done = set()

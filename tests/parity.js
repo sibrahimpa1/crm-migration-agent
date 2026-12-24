@@ -10,7 +10,7 @@ const trial = (c) => {
   try { return F.trial(c.src, c.fields, c.spec, c.records); } catch (e) { if (!e.formula) throw e; return { error: e.text, at: e.at }; }
 };
 const edited = (list) => {
-  const m = JSON.parse(JSON.stringify(D.recorded));
+  const m = JSON.parse(JSON.stringify(D.sample));
   const refused = list.map((c) => { try { E.edit(m, c); return null; } catch (e) { if (!e.edit) throw e; return e.message; } });
   return { m, refused, version: E.version(m) };
 };

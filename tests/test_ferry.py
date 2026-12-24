@@ -8,7 +8,7 @@ from ferry import evals, fixes, mapping as M
 from ferry.migration import Migration, MigrationError, MockHubSpot, version
 from ferry.rehearse import convert, rehearse
 
-REC = evals.RECORDED
+REC = evals.SAMPLE
 
 
 def fixed():

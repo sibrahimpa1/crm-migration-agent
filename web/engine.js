@@ -206,6 +206,8 @@ var FerryEngine = (function () {
   var RULES = { newest: "Newest", oldest: "Oldest", longest: "Longest", main: "From the main record" }, LIKELY = 60;
   function name(v) { return (v || "").toLowerCase().replace(/[^a-z ]/g, "").trim(); }
   function digits(v) { return (v || "").replace(/[^0-9]/g, ""); }
+  /* a mobile that is also the phone may be the office line, which colleagues share */
+  function mobile(p) { var m = digits(p.mobilephone); return m === digits(p.phone) ? "" : m; }
   function near(a, b) {
     if (a === b || Math.abs(a.length - b.length) > 1 || Math.min(a.length, b.length) < 4) return a === b;
     var i = 0; while (i < Math.min(a.length, b.length) && a[i] === b[i]) i++;
@@ -213,7 +215,7 @@ var FerryEngine = (function () {
   }
   function evidence(a, b) {
     var score = 0, pro = [], con = [], fa = name(a.firstname), fb = name(b.firstname), la = name(a.lastname), lb = name(b.lastname);
-    var ea = a.email, eb = b.email, ma = digits(a.mobilephone), mb = digits(b.mobilephone);
+    var ea = a.email, eb = b.email, ma = mobile(a), mb = mobile(b);
     if (ea && ea === eb) return [100, ["Same email"], []];
     if (la && la === lb && fa && fa === fb) { score = 50; pro.push("Same name"); }
     else if (la && la === lb && fa && fb && fa[0] === fb[0] && (fa.length === 1 || fb.length === 1)) { score = 35; pro.push("Same last name and initial"); }
@@ -229,7 +231,7 @@ var FerryEngine = (function () {
     var where = {}, by = {}, ids = rows.map(function (r, i) { where[r.id] = i; by[r.id] = r; return r.id; }), seen = new Map(), cand = [], done = {};
     rows.forEach(function (r) {
       var p = r.props;
-      [["e", p.email], ["m", digits(p.mobilephone)], ["c", p.company_zoho_id]].forEach(function (k) { if (k[1]) { var x = k[0] + k[1]; if (!seen.has(x)) seen.set(x, []); seen.get(x).push(r.id); } });
+      [["e", p.email], ["m", mobile(p)], ["c", p.company_zoho_id]].forEach(function (k) { if (k[1]) { var x = k[0] + k[1]; if (!seen.has(x)) seen.set(x, []); seen.get(x).push(r.id); } });
     });
     Array.from(seen.values()).concat((dd.merge || []).concat(dd.separate || []).filter(function (p) { return p.every(function (i) { return has(where, i); }); }).map(function (p) { return p.slice().sort(function (a, b) { return where[a] - where[b]; }); }))
       .forEach(function (l) { l.forEach(function (a, i) { l.slice(i + 1).forEach(function (b) { if (!done[a + "|" + b]) { done[a + "|" + b] = 1; cand.push([a, b]); } }); }); });
@@ -309,6 +311,7 @@ var FerryEngine = (function () {
     return v;
   }
   function fitting(obj, f, t) { return (COMPATIBLE[D.zohoFields[OBJECTS[obj]][f]] || {})[D.hubspot[obj][t].type] || "none"; }
+  function fits(obj, f, t) { return has(COMPATIBLE[D.zohoFields[OBJECTS[obj]][f]] || {}, D.hubspot[obj][t].type); }
   function sameValues(obj, f, t) {
     var o = {}, out = {}; (D.hubspot[obj][t].options || []).forEach(function (x) { o[x.toLowerCase()] = x; });
     Object.keys(usedValues(obj, f, D.export)).sort().forEach(function (v) { if (has(o, v.toLowerCase())) out[v] = o[v.toLowerCase()]; });
@@ -388,6 +391,6 @@ var FerryEngine = (function () {
     var o = {}; ["fields", "stages", "owners", "constants", "approved_owners", "fill_empty", "dedupe"].forEach(function (k) { if (has(m, k)) o[k] = m[k]; });
     return sha1(canon(o)).slice(0, 8);
   }
-  return { init: init, checkMapping: checkMapping, blocking: blocking, rehearse: rehearse, convert: convert, money: money, reads: reads, edit: edit, fitting: fitting, canon: canon, sha1: sha1, version: version, pairProblems: pairProblems, RULES: RULES, usedValues: usedValues, domainFromUrl: domainFromUrl, ORDER: ORDER, OBJECTS: OBJECTS, ONE: ONE };
+  return { init: init, checkMapping: checkMapping, blocking: blocking, rehearse: rehearse, convert: convert, money: money, reads: reads, edit: edit, fitting: fitting, fits: fits, canon: canon, sha1: sha1, version: version, pairProblems: pairProblems, RULES: RULES, usedValues: usedValues, domainFromUrl: domainFromUrl, ORDER: ORDER, OBJECTS: OBJECTS, ONE: ONE };
 })();
 if (typeof module !== "undefined") module.exports = FerryEngine;

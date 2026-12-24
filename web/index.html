@@ -5,26 +5,23 @@
 <meta http-equiv="Content-Security-Policy" content="/*CSP*/">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Ferry · CRM data migration you can rehearse and undo</title>
-<meta name="description" content="CRM data migration and cleanup: Zoho, Salesforce or Pipedrive to HubSpot. Claude proposes the mapping, code checks it and dry-runs every record, a person signs off, and the load runs in batches with reconciliation and rollback.">
+<title>Ferry</title>
+<meta name="description" content="Move a CRM from Zoho, Salesforce or Pipedrive to HubSpot: map the fields, rehearse every record, load in batches, and put any part back.">
 <style>/*CSS*/</style>
 </head>
 <body>
-<div id="banner">Demo on synthetic data: Brightwater Tools is a made-up company and its Zoho export is generated. The mapping is a recorded Claude output, replayed; the CRMs are mocked. <a href="https://github.com/sibrahimpa1/crm-migration-agent">Source on GitHub</a></div>
+<button type="button" class="skip" data-act="skip">Skip to content</button>
 <header id="top">
-  <a class="logo" href="#map/companies"><span class="mk"><i></i><i></i></span>Ferry</a>
-  <span class="route"><b>Zoho CRM</b> <span>→</span> <b class="hs">HubSpot</b> · <span id="co"></span></span>
-  <ol id="steps"></ol>
-  <button class="btn sm tourb" data-act="tour" title="Guided tour (t) · shortcuts (?)">Tour</button>
-  <div class="who" id="who"></div>
+  <div class="land left"><a class="logo" href="#map/companies">Ferry</a><button type="button" class="demo" data-act="demo" aria-expanded="false">Demo data</button></div>
+  <nav aria-label="Steps"><ol id="route"></ol></nav>
+  <div class="land right"><button type="button" id="who" data-act="who" aria-expanded="false" title="Switch person"></button><a id="set" href="#settings">Settings</a></div>
 </header>
-<main id="view"></main>
+<main id="view" tabindex="-1"></main>
+<dialog id="drawer" aria-labelledby="dt"></dialog>
+<div id="pop" hidden></div>
 <div id="toast" role="status"></div>
-<aside id="coach" class="card" hidden aria-live="polite"></aside>
-<div id="help" hidden></div>
 <script>/*DATA*/</script>
 <script>/*ENGINE*/</script>
-<script>/*OPS*/</script>
 <script>/*APP*/</script>
 </body>
 </html>

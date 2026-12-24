@@ -52,6 +52,17 @@ def test_look_alikes_wait_for_a_person():
     assert groups["C003"] == groups["C063"] == "decided" and rows(m)["C004"]["merged_into"] == "C003"
 
 
+def test_colleagues_on_one_switchboard_number_are_not_look_alikes():
+    m = fixed()
+    before = [g["members"] for g in rehearse(m)["duplicates"]]
+    row = next(r for r in m["fields"]["contacts"] if r["to"] == "mobilephone")
+    row.update(transform="formula", formula="IF(EMPTY(Mobile), Phone, Mobile)")       # the office line, where there is no mobile
+    assert [g["members"] for g in rehearse(m)["duplicates"]] == before
+    a = {"firstname": "Ann", "lastname": "Lee", "mobilephone": "+31 1", "company_zoho_id": "A1"}
+    b = dict(a, firstname="Bo", lastname="Kim")
+    assert DD.evidence(a, b)[0] >= DD.LIKELY and DD.evidence(dict(a, phone="+31 1"), dict(b, phone="+31 1"))[0] < DD.LIKELY
+
+
 def test_a_pair_kept_apart_but_joined_through_a_third_stops_the_sign_off():
     s = ready()
     s.change_mapping("nina", {"do": "pair", "a": "C020", "b": "C022", "as": "merge"})

@@ -1,4 +1,4 @@
-"""Mistakes planted in the recorded mapping, and the check that must catch each one; then
+"""Mistakes planted in the sample mapping, and the check that must catch each one; then
 the guardrails of the migration itself, end to end on the mock HubSpot."""
 import json
 from pathlib import Path
@@ -7,7 +7,7 @@ from . import fixes, mapping as M
 from .migration import Migration, MigrationError, MockHubSpot
 from .rehearse import rehearse
 
-RECORDED = json.loads((Path(__file__).parent / "recorded.json").read_text())
+SAMPLE = json.loads((Path(__file__).parent / "sample_mapping.json").read_text())
 PLANTED = [  # where, field, words the problem must contain, the mistake
     ("companies", "Industry", "Facilities", "a picklist value with nowhere to go"),
     ("contacts", "Mobile", "both go into phone", "two fields written into one property"),
@@ -20,13 +20,13 @@ PLANTED = [  # where, field, words the problem must contain, the mistake
 
 
 def run():
-    iss = M.check_mapping(RECORDED)
+    iss = M.check_mapping(SAMPLE)
     planted = [{"where": w, "field": f, "mistake": what,
                 "caught": any(i["field"] == f and i["level"] == "block" and words in i["text"] for i in iss[w])} for w, f, words, what in PLANTED]
     flagged = {(k, i["field"]) for k, lst in iss.items() for i in lst if i["level"] == "block"}
     false = sorted(f"{k}:{f}" for k, f in flagged - {(w, f) for w, f, _, _ in PLANTED})
     g = {}
-    mig = Migration(RECORDED, MockHubSpot())
+    mig = Migration(SAMPLE, MockHubSpot())
     for fn in (MigrationError,):
         try:
             mig.sign_off("omar")

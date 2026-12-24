@@ -39,7 +39,7 @@ from . import history as HI
 from . import matching as MT
 from . import sources as SRC
 from .data import EXPORT, HUBSPOT, HUBSPOT_OWNERS, ZOHO_FIELDS, ZOHO_OWNERS
-from .evals import RECORDED
+from .evals import SAMPLE
 from .mapping import OBJECTS, blocking
 from .migration import Migration, MigrationError, MockHubSpot, RateLimited, version
 from .platform.adapters import Mock
@@ -197,7 +197,7 @@ class Service:
         self.source_secret, self.out_secret, self.post = source_secret, out_secret, post
         self.hub = Hub()
         self.adapters = {"Zoho CRM": Mock("Zoho CRM"), "Salesforce": Mock("Salesforce"), "Pipedrive": Mock("Pipedrive"),
-                         "HubSpot": Mock("HubSpot"), "Claude": Mock("Claude (recorded mapping)"), "Slack": Mock("Slack"),
+                         "HubSpot": Mock("HubSpot"), "Claude": Mock("Claude (not called, sample mapping)"), "Slack": Mock("Slack"),
                          "Outbound webhooks": Mock("Outbound webhooks")}
         for k, v in DEFAULT_SETTINGS.items():
             if self.s.setting(k) is None:
@@ -222,7 +222,7 @@ class Service:
     def _restore(self):
         """Everything held in memory, rebuilt from the store: the decisions from the operations log, in
         order and without auditing them again, and the mock HubSpot from the journal."""
-        self.mig = Migration(RECORDED, hub=self.hub)
+        self.mig = Migration(SAMPLE, hub=self.hub)
         self.mig.export = self.export
         self.decisions, self.conflicts, self._export = {}, {}, None
         self.hub.reset()

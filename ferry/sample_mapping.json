@@ -1,5 +1,5 @@
 {
-  "_about": "The field, value, stage and owner mapping Claude proposed from the Zoho export and HubSpot's schema, replayed offline. Some entries are wrong on purpose; ferry/mapping.py must catch each one (see evals.py).",
+  "_about": "A sample mapping, written by hand for the demo: fields, values, stages and owners. Some entries are wrong on purpose; ferry/mapping.py must catch each one (see evals.py).",
   "fields": {
     "companies": [
       {"from": "Account_Name", "to": "name", "transform": "none"},

@@ -1,4 +1,4 @@
-"""Builds site/index.html. The export, schema, recorded mapping and evals come from the
+"""Builds site/index.html. The export, schema, sample mapping and evals come from the
 same Python the tests run; web/engine.js re-checks and re-rehearses edits in the page and
 tests/test_parity.py keeps it identical to the Python."""
 import base64
@@ -9,13 +9,25 @@ from pathlib import Path
 
 from . import cleanup as CL
 from . import cutover as CU
-from . import evals, fixes
+from . import evals
 from . import matching as MT
 from . import watch as W
-from .data import COMPANY, EXPORT, HUBSPOT, HUBSPOT_OWNERS, PEOPLE, PIPELINE, ZOHO_FIELDS, ZOHO_OWNERS, ZOHO_STAGES
+from .data import COMPANY, EXPORT, HUBSPOT, HUBSPOT_OWNERS, PIPELINE, ZOHO_FIELDS, ZOHO_OWNERS, ZOHO_STAGES
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
+UI = ("core.js", "map.js", "rehearse.js", "move.js", "watch.js", "settings.js", "main.js")
+# the mapping corrected, in the words of edits.py, for links that open the demo at a later point
+FIXED = [
+    {"do": "value", "obj": "companies", "to": "industry", "value": "Facilities", "option": "OTHER"},
+    {"do": "field", "obj": "contacts", "from": "Mobile", "to": "mobilephone", "was": "phone"},
+    {"do": "field", "obj": "contacts", "from": "Lead_Source", "to": "lead_source", "was": "hs_lead_status"},
+    {"do": "value", "obj": "contacts", "to": "lead_source", "value": "Web Download", "option": "Website"},
+    {"do": "value", "obj": "contacts", "to": "lead_source", "value": "Chat", "option": "Website"},
+    {"do": "constant", "obj": "deals", "to": "pipeline", "value": "default"},
+    {"do": "stage", "stage": "Closed Lost to Competition", "to": "closedlost"},
+    {"do": "fill", "obj": "deals", "to": "closedate", "value": "2026-12-31"},
+]
 
 
 def move_data():
@@ -25,48 +37,35 @@ def move_data():
 
 
 def payload():
-    return {"move": move_data(), "company": COMPANY, "people": PEOPLE, "export": EXPORT, "hubspot": HUBSPOT, "pipeline": PIPELINE, "hubOwners": HUBSPOT_OWNERS,
-            "zohoFields": ZOHO_FIELDS, "zohoOwners": ZOHO_OWNERS, "zohoStages": ZOHO_STAGES, "recorded": evals.RECORDED,
-            "fixes": [label for label, _ in fixes.ALL], "evals": evals.run(), "svc": svc_payload(),
+    return {"move": move_data(), "company": COMPANY, "export": EXPORT, "hubspot": HUBSPOT, "pipeline": PIPELINE, "hubOwners": HUBSPOT_OWNERS,
+            "zohoFields": ZOHO_FIELDS, "zohoOwners": ZOHO_OWNERS, "zohoStages": ZOHO_STAGES, "sample": evals.SAMPLE,
+            "fixed": FIXED, "perms": PERMISSIONS, "evals": evals.run(), "svc": svc_payload(),
             "cleanup": {"rules": CL.RULES, "order": CL.ORDER, "changes": CL.scan(EXPORT), "default": list(CLEAN_RULES)}}
 
 
-HOW = {"zoho": "v2 records API. Amounts come in the user's locale (some had German), dates day-first, owners by user id.",
-       "salesforce": "SOQL over Account, Contact and Opportunity. 18-character ids, ISO dates, numbers as numbers, custom fields end in __c.",
-       "pipedrive": "/organizations, /persons and /deals. Emails and phones are lists, custom fields are hashed keys with option ids, won and lost are a status."}
-
-
-from .service import CLEAN_RULES  # noqa: E402
+from .service import CLEAN_RULES, PERMISSIONS  # noqa: E402
 
 
 def svc_payload():
+    """The tables under Settings, from one run of the service."""
     from . import sources as SRC
-    from .platform.logs import RECENT
     from .service import demo_run
-    RECENT.clear()
     svc = demo_run()
     sn = svc.snapshot()
-    src = {"list": list(SRC.SOURCES), "fields": SRC.FIELDS}
+    src = {"list": list(SRC.SOURCES)}
     for k in SRC.SOURCES:
-        src[k] = {"name": SRC.NAMES[k], "objects": SRC.OBJECT_NAMES[k], "how": HOW[k], "losses": SRC.LOSSES[k], "sample": SRC.sample(k, 4)}
-    who = {}
-    for a in reversed(sn["audit"]):
-        if a["action"] in ("match.merge", "match.separate"):
-            who[a["target"].split(":")[1]] = a["actor"]
-    first = next(j for j in reversed(sn["jobs"]) if j["kind"] == "source.extract")
-    sn.update({"sources": src, "match_who": who, "rules": MT.RULES, "c005": svc.hub.objects["contacts"]["C005"],
-               "extract_error": "Zoho 429: API credit limit reached, retry later" if first["attempts"] > 1 else "",
-               "logs": [{k: v for k, v in r.items() if k != "ts"} for r in RECENT],
-               "audit": svc.audit.entries(limit=1000), "events": W.EVENTS,
-               "silent": W.SILENT})
-    return sn
+        src[k] = {"name": SRC.NAMES[k], "objects": SRC.OBJECT_NAMES[k], "losses": SRC.LOSSES[k], "sample": {"contacts": SRC.sample(k, 4)["contacts"]}}
+    out = {k: sn[k] for k in ("audit_ok", "integrations", "roles", "users", "settings", "settings_spec", "deliveries", "keys")}
+    out["jobs"] = [{k: j[k] for k in ("kind", "status", "attempts", "finished_at", "last_error")} for j in sn["jobs"]]
+    out["audit"] = [{k: a[k] for k in ("at", "actor", "action", "target", "hash")} for a in svc.audit.entries(limit=1000)]
+    return dict(out, sources=src)
 
 
 def build(out=ROOT / "site" / "index.html"):
     html = (WEB / "index.html").read_text()
     data = json.dumps(payload(), separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
     for key, val in (("/*CSS*/", (WEB / "style.css").read_text()), ("/*DATA*/", "window.FERRY = " + data + ";"),
-                     ("/*ENGINE*/", "\n".join((WEB / f).read_text() for f in ("formula.js", "engine.js", "move.js"))), ("/*APP*/", (WEB / "app.js").read_text()), ("/*OPS*/", (WEB / "ops.js").read_text())):
+                     ("/*ENGINE*/", "\n".join((WEB / f).read_text() for f in ("formula.js", "engine.js", "move.js"))), ("/*APP*/", "\n".join((WEB / "ui" / f).read_text() for f in UI))):
         html = html.replace(key, val)
     # only the scripts built in here may run; the page loads nothing and sends nothing
     hashes = " ".join(f"'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'" for s in re.findall(r"<script>(.*?)</script>", html, re.S))

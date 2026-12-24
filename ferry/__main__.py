@@ -8,8 +8,8 @@ from .rehearse import rehearse
 
 
 def demo():
-    mig = Migration(evals.RECORDED)
-    print("Claude's mapping, checked:")
+    mig = Migration(evals.SAMPLE)
+    print("The sample mapping, checked:")
     for where, lst in mig.issues().items():
         for i in lst:
             print(f"  {where:<9} {i['level']:<5} {i['field']:<26} {i['text']}")

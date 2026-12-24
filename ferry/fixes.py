@@ -1,4 +1,4 @@
-"""The fixes an operator applies to the recorded mapping in the demo and the evals.
+"""The fixes an operator applies to the sample mapping in the demo and the evals.
 Each one answers a problem the checks found."""
 
 LEAD_SOURCE = {"Trade Show": "Trade show", "Web Download": "Website", "Referral": "Referral", "Cold Call": "Cold call", "Partner": "Partner", "Chat": "Website"}

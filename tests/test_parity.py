@@ -26,7 +26,7 @@ HERE = Path(__file__).parent
 
 def browser_data():
     return {"export": EXPORT, "hubspot": HUBSPOT, "pipeline": PIPELINE, "hubOwners": HUBSPOT_OWNERS, "zohoFields": ZOHO_FIELDS,
-            "zohoOwners": ZOHO_OWNERS, "zohoStages": ZOHO_STAGES, "recorded": evals.RECORDED, "move": move_data()}
+            "zohoOwners": ZOHO_OWNERS, "zohoStages": ZOHO_STAGES, "sample": evals.SAMPLE, "move": move_data()}
 
 
 def browser(**cases):
@@ -45,8 +45,8 @@ def plain(x):
 
 
 def mappings():
-    out = [copy.deepcopy(evals.RECORDED)]
-    m = copy.deepcopy(evals.RECORDED)
+    out = [copy.deepcopy(evals.SAMPLE)]
+    m = copy.deepcopy(evals.SAMPLE)
     for _, fn in fixes.ALL:
         fn(m)
         out.append(copy.deepcopy(m))
@@ -109,6 +109,7 @@ EDITS = [
     [{"do": "pair", "a": "C004", "b": "C003", "as": "merge"}, {"do": "pair", "a": "C063", "b": "C064", "as": "separate"}, {"do": "pair", "a": "C003", "b": "C004", "as": "separate"},
      {"do": "pair", "a": "C003", "b": "C003", "as": "merge"}, {"do": "rule", "to": "phone", "rule": "longest"}, {"do": "rule", "to": "phone", "rule": "best"},
      {"do": "pick", "main": "C005", "to": "phone", "from": "C076"}, {"do": "pick", "main": "C005", "to": "phone"}],
+    [{"do": "field", "obj": "contacts", "from": "Mobile", "to": "mobilephone", "transform": "formula", "formula": "IF(EMPTY(Mobile), Phone, Mobile)", "was": "phone"}],
     [{"do": "remove", "obj": "deals", "to": "amount"}, {"do": "remove", "obj": "deals", "to": "amount"}, {"do": "field", "obj": "contacts", "from": "Title", "to": "jobtitle", "transform": "formula", "formula": "TRIM(Title)"},
      {"do": "field", "obj": "contacts", "from": "Title", "to": "jobtitle", "transform": "formula"}, {"do": "jump"}, {"do": "field", "obj": "contacts", "from": "Title", "to": "__proto__"}],
 ]
@@ -116,7 +117,7 @@ EDITS = [
 
 def test_browser_edits_match_python():
     for changes, js in zip(EDITS, browser(edits=EDITS)["edits"]):
-        m, refused = copy.deepcopy(evals.RECORDED), []
+        m, refused = copy.deepcopy(evals.SAMPLE), []
         for c in changes:
             try:
                 ED.apply(m, c)

@@ -1,5 +1,5 @@
 """Live mode: Claude proposes the mapping from the export's fields, sample values and HubSpot's
-schema, in the same JSON as recorded.json. Every check after this stays the same."""
+schema, in the same JSON as sample_mapping.json. Every check after this stays the same."""
 import json
 import os
 from pathlib import Path
@@ -11,7 +11,7 @@ MODEL = "claude-opus-5-5"
 
 def propose():  # pragma: no cover - needs an API key
     if os.environ.get("FERRY_LIVE") != "1":
-        return json.loads((Path(__file__).parent / "recorded.json").read_text())
+        return json.loads((Path(__file__).parent / "sample_mapping.json").read_text())
     import anthropic
     samples = {o: rows[:3] for o, rows in EXPORT.items()}
     schema = json.loads((Path(__file__).parent / "schema.json").read_text())
